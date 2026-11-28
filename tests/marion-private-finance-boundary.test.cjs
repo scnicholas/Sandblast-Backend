@@ -43,6 +43,19 @@ const snapshot = packet => {
       trustReasons:Array.isArray(x.trustReasons)?x.trustReasons.filter(y=>allowed(y)!=='unknown').slice(0,12):[],
       finalReplyReasons:Array.isArray(x.finalReplyReasons)?x.finalReplyReasons.filter(y=>allowed(y)!=='unknown').slice(0,12):[],
       inputDiagnosticCodes:Array.isArray(x.inputDiagnosticCodes)?x.inputDiagnosticCodes.filter(y=>allowed(y)!=='unknown').slice(0,12):[]}})(),
+    finalizerInputSnapshot:(()=>{const h=d.finalBuilderInputSnapshot;const x=h&&typeof h==='object'?h:{};return {
+      present:!!h,replyPresent:x.replyPresent===true,turnIdPresent:x.turnIdPresent===true,
+      sessionIdPresent:x.sessionIdPresent===true,currentTurnBound:x.currentTurnBound===true,
+      semanticAuthorityMarion:x.semanticAuthorityMarion===true,
+      turnMatchesNormalized:x.turnMatchesNormalized===true,
+      sessionMatchesNormalized:x.sessionMatchesNormalized===true,
+      metaTurnMatches:x.metaTurnMatches===true,composerAccepted:x.composerAccepted===true,
+      composerGuardRejected:x.composerGuardRejected===true,
+      composerHardFailureMarker:x.composerHardFailureMarker===true,
+      composerFailureCodePresent:x.composerFailureCodePresent===true,
+      routingConfidencePresent:x.routingConfidencePresent===true,
+      spokenMatchesReply:x.spokenMatchesReply===true,
+      resolvedEmotionPresent:x.resolvedEmotionPresent===true};})(),
     guardStatus:allowed(d.currentTurnGuardStatus)};
 };
 function wrap(obj,key,where){
