@@ -1,9 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const finalizer = require('./marionFinalEnvelope.js');
-const authority = require('./marionCurrentTurnAuthority.js');
-const bridge = require('./marionBridge.js');
+const finalizer = require('../Data/marion/runtime/marionFinalEnvelope.js');
+const authority = require('../Data/marion/runtime/marionCurrentTurnAuthority.js');
+const bridge = require('../Data/marion/runtime/marionBridge.js');
 const prompt = 'Explain cash flow forecasting';
 const reply = 'A cash flow forecast compares expected receipts and payments over a defined period.';
 const input = {prompt,reply,turnId:'turn-1',sessionId:'session-1',currentTurnBound:true,semanticAuthority:'marion',privateAdminConversation:true,marionAdminConversation:true,domain:'finance',routing:{domain:'finance',knowledgeDomain:'finance',domainConfidence:{confidence:.9,primaryDomain:'finance'}},meta:{turnId:'turn-1'},resolvedEmotion:{primary:'neutral'}};
