@@ -12,7 +12,7 @@
  * - Preserve warm Nyx public language while allowing verified Marion sessions
  *   to address Mac privately.
  */
-const VERSION = "nyx.marion.phase3.liveConversationPartition/1.1-boundary-integrity";
+const VERSION = "nyx.marion.phase3.liveConversationPartition/1.2-request-scoped-boundary";
 let publicLock = null;
 let privateLock = null;
 let identityRefinement = null;
@@ -23,7 +23,7 @@ try { identityRefinement = require("./publicIdentityQuestionRefinement.js"); } c
 const REPLY_KEYS = new Set([
   "reply", "text", "answer", "response", "message", "output", "spokenText", "speechText",
   "displayReply", "publicReply", "visibleReply", "finalReply", "authoritativeReply",
-  "adminReply", "marionReply", "privateReply"
+  "adminReply", "marionReply", "privateReply", "directReply"
 ]);
 const PRIVATE_KEY_RE = /(?:operatorName|authenticatedOperator|operatorAuthenticated|operatorPersonalization|allowPersonalName|privateAdmin|privateMemory|privateContext|privateOperator|marionAdmin|marionAdminConversation|adminConversationAllowed|serverSideAdminAuth|trustedServerAuth|ownerVerified|sessionVerified|adminVerified|adminVoiceVerified|adminVoiceDeliveryAllowed|adminVoiceRuntimeApproval|macSpecific|operatorMemory|guardianMemory|marionMemory)/i;
 const PUBLIC_KEY_RE = /(?:publicSurfaceOnly|publicIdentityLock|publicLoopFallbackSurfacePurge|publicUsersMayAddressMarion|publicUsersCanAddressMarion|publicUsersSpeakThrough)/i;
@@ -81,7 +81,9 @@ function requestContext(input) {
   const b = clean(body), top = clean(src);
   // Flatten the internal Finalizer wrapper's first argument, without
   // promoting any fields from the returned packet.
-  return { ...b, ...top, body: b };
+  // Do not promote request objects or authentication fields from body.
+  delete b.req; delete b.request;
+  return { ...b, ...top, req:top.req, request:top.request, body: b };
 }
 function explicitPublic(input) {
   const c = collectContext(requestContext(input));
@@ -98,6 +100,7 @@ function isVerifiedOperatorContext(input) {
 function isPublicContext(input) { return !isVerifiedOperatorContext(input); }
 function partitionKind(input) { return isVerifiedOperatorContext(input) ? "operator" : "public"; }
 function requestBinding(input) {
+  if(privateLock && typeof privateLock.bindingFor === "function") return privateLock.bindingFor(requestContext(input));
   const c = collectContext(requestContext(input));
   const a = safeObj(c.src.serverVerifiedAuth || c.src.auth || c.body.serverVerifiedAuth || c.body.auth);
   const session = firstText(a.sessionId,c.src.sessionId,c.body.sessionId);
@@ -160,10 +163,12 @@ function sanitizeOperatorText(text, context) {
   return text;
 }
 function denied(value) {
+  if(privateLock && typeof privateLock.isDeniedPacket === "function")return privateLock.isDeniedPacket(value);
   return [value,safeObj(value).finalEnvelope,safeObj(value).payload].some(x=>isObj(x) &&
     (x.ok===false||x.blocked===true||x.requiresRetry===true||x.canEmit===false||x.recoverySuggested===true));
 }
 function privateIntent(value) {
+  if(privateLock && typeof privateLock.isPrivatePacket === "function")return privateLock.isPrivatePacket(value)||privateLock.isPrivatePacket(safeObj(value).body);
   const p=safeObj(value), e=safeObj(p.finalEnvelope), b=safeObj(p.body), q=safeObj(p.payload);
   return [p,e,b,q,safeObj(q.finalEnvelope)].some(x=>x.privateAdminConversation===true||x.marionAdminConversation===true||
     x.authenticatedOperator===true||x.privateControlPlane===true||x.directMarionAdminInterface===true||
@@ -175,6 +180,7 @@ function blockedProjection(reason) {
     diagnostics:{partitionValidationReason:reason},finalEnvelope:{ok:false,final:false,marionFinal:false,canEmit:false,blocked:true,requiresRetry:true}};
 }
 function signedCandidate(value) {
+  if(privateLock && typeof privateLock.isSignedPacket === "function")return privateLock.isSignedPacket(value);
   const p=safeObj(value), e=safeObj(p.finalEnvelope);
   return p.signature==="MARION_FINAL_AUTHORITY" || e.signature==="MARION_FINAL_AUTHORITY" ||
     !!e.marionFinalSignature || !!p.marionFinalSignature;
@@ -191,6 +197,10 @@ const SECRET_KEY_RE=/(?:authorization|credential|password|secret|token|cookie|ap
 const PUBLIC_INTERNAL_RE=/(?:fallback|loop|diagnostic|telemetry|finalEnvelope|replyAuthority|sessionPatch|stateSpine|greetingLane|signature|partitionKey|privateRuntime|memoryPatch|^memory$)/i;
 function stripPublicPrivateLeaks(value, context, depth=0) {
   const operator=isVerifiedOperatorContext(context);
+  if(isObj(value)&&privateLock&&typeof privateLock.terminalProjection==='function') {
+    const terminal=privateLock.terminalProjection(value,requestContext(context));if(terminal)return terminal;
+  }
+  if(denied(value))return blockedProjection('upstream_denial');
   if (isObj(value) && (privateIntent(value)||privateIntent(context)) && !operator) return blockedProjection("private_context_unverified");
   // Certification is not this module's job. Preserve the entire already-built
   // packet only in a verified, bound operator lane; never regenerate a signature.
@@ -201,7 +211,7 @@ function stripPublicPrivateLeaks(value, context, depth=0) {
   const seen=new WeakSet();
   function walk(v,d,key) {
     if (d>8) return undefined;
-    if (typeof v==="string") return operator ? (REPLY_KEYS.has(key)?sanitizeOperatorText(v,context):v) : sanitizePublicText(v,context);
+    if (typeof v==="string") return operator ? (REPLY_KEYS.has(key)?sanitizeOperatorText(v,context):v) : (/^(?:sessionId|turnId|version|contractVersion)$/i.test(key)&&/^[a-zA-Z0-9_.:-]{1,160}$/.test(v)&&!/mac|marion|private|operator/i.test(v)?v:sanitizePublicText(v,context));
     if (v===null||typeof v==="boolean"||(typeof v==="number"&&Number.isFinite(v))) return v;
     if (!v||typeof v!=="object") return undefined;
     if (seen.has(v)) return undefined;
@@ -242,16 +252,11 @@ function stripPublicPrivateLeaks(value, context, depth=0) {
 function projectPacket(value, context) {
   // No result-derived context fallback. Evaluate only the supplied request.
   const c=requestContext(context);
+  if(privateLock&&typeof privateLock.terminalProjection==='function') {const terminal=privateLock.terminalProjection(value,c);if(terminal)return terminal;}
   if ((privateIntent(c)||privateIntent(value))&&!isVerifiedOperatorContext(c)) return blockedProjection("private_context_unverified");
   // Do not run legacy decorators over signed or explicitly rejected packets.
   if (isVerifiedOperatorContext(c)&&signedCandidate(value)) return stripPublicPrivateLeaks(value,c);
-  if (denied(value)&&isVerifiedOperatorContext(c)) return value;
-  if (!isVerifiedOperatorContext(c)&&isObj(value)&&hasReplyKey(value)&&publicLock&&typeof publicLock.projectPublicPayload==="function") {
-    try {
-      const projected=publicLock.projectPublicPayload(value,c);
-      if(isObj(projected)&&!denied(value)) return stripPublicPrivateLeaks(projected,c);
-    }catch(_){}
-  }
+  if (denied(value)) return stripPublicPrivateLeaks(value,c);
   return stripPublicPrivateLeaks(value,c);
 }
 function projectResult(value, context) { return projectPacket(value, context); }
