@@ -1156,6 +1156,11 @@ function marionFinalCertificationInspection(packet) {
   // plus a separate MARION::FINAL::CHATENGINE...::...::<replyHash> value.
   // Do not confuse the separate hash with a cryptographic MAC: verified
   // server provenance and fresh-final/turn evidence are still mandatory.
+  if (base.currentTurnBound !== true || envelope.currentTurnBound !== true ||
+      base.semanticAuthority !== 'marion' || envelope.semanticAuthority !== 'marion' ||
+      envelope.ok !== true || envelope.canEmit !== true || base.canEmit !== true ||
+      envelope.completionStatus?.complete !== true || envelope.adaptiveTrustVerification?.allowEmit !== true ||
+      typeof envelope.sessionId !== 'string' || !envelope.sessionId.trim()) return fail('FINAL_CANONICAL_BINDING_OR_TRUST_MISSING');
   const native = safeText(envelope.marionFinalSignature);
   const nativePattern = /^MARION::FINAL::CHATENGINE_COORDINATOR_ONLY_ACTIVE_2026_04_24::[^\s:]+::[^\s:]+::.+::[^\s:]+::MARION_FINAL_AUTHORITY::[^\s:]+::([0-9]+)$/;
   if (envelope.signature !== 'MARION_FINAL_AUTHORITY' ||
@@ -1554,6 +1559,9 @@ async function handleMarionAdminConversation(input, options) {
     const fe = raw.finalEnvelope && typeof raw.finalEnvelope === 'object' ? raw.finalEnvelope : {};
     const canonicalSignature = typeof fe.marionFinalSignature === 'string' &&
       fe.marionFinalSignature.startsWith('MARION::FINAL::CHATENGINE_COORDINATOR_ONLY_ACTIVE_2026_04_24::');
+    if (canonicalSignature && (fe.sessionId !== trustedSessionId || (raw.sessionId !== undefined && raw.sessionId !== trustedSessionId))) {
+      return rejectedMarionTextResponse('MARION_FINAL_SESSION_MISMATCH');
+    }
     if (canonicalSignature && (safeText(fe.meta && fe.meta.turnId || fe.turnId) !== trustedTurnId ||
         (raw.meta && raw.meta.turnId && safeText(raw.meta.turnId) !== trustedTurnId))) {
       return rejectedMarionTextResponse('MARION_FINAL_TURN_MISMATCH');
