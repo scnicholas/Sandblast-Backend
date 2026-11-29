@@ -44,7 +44,8 @@ function safeKeys(value, limit = MAX_KEYS) {
 function shallow(value) {
   const out = {};
   for (const key of safeKeys(value)) {
-    try { out[key] = value[key]; } catch (_) {}
+    if (/^(?:__proto__|prototype|constructor)$/i.test(key)) continue;
+    try { const d=Object.getOwnPropertyDescriptor(value,key); if(d && Object.prototype.hasOwnProperty.call(d,"value")) out[key]=d.value; } catch (_) {}
   }
   return out;
 }
@@ -168,6 +169,7 @@ function explicitDomainFromText(value) {
   if (c.technicalFileWork || c.technical) return "technical";
   if (c.law) return "law";
   const n = c.normalized;
+  if (/\b(?:finance|financial|cash flow|cashflow|balance sheet|income statement|working capital|investment|portfolio|liquidity|debt service|budgeting|profit margin)\b/.test(n)) return "finance";
   if (/\b(?:business|revenue|sales|advertising|marketing|sponsor|monetize|strategy|funding)\b/.test(n)) return "business";
   if (/\b(?:sad|stressed|overwhelmed|anxious|hurt|alone|frustrated|panic|grief)\b/.test(n)) return "emotional";
   if (/\b(?:who are you|your role|identity|what are you)\b/.test(n)) return "identity";
@@ -466,7 +468,7 @@ function desiredIntent(domain, current) {
     return "contextual_directive";
   }
   if (domain === "technical") return "technical_debug";
-  if (domain === "law") return "domain_question";
+  if (domain === "law" || domain === "finance") return "domain_question";
   if (domain === "business") return "business_strategy";
   if (domain === "emotional") return "emotional_support";
   if (domain === "identity") return "identity_query";
@@ -515,8 +517,9 @@ function scrubConflictingCarry(value, desired, depth = 0, seen = new WeakSet()) 
   const out = {};
   for (const key of safeKeys(value)) {
     if (desired !== "law" && STALE_DOMAIN_KEYS.test(key)) continue;
+    if (/^(?:__proto__|prototype|constructor)$/i.test(key)) continue;
     let item;
-    try { item = value[key]; } catch (_) { continue; }
+    try { const descriptor=Object.getOwnPropertyDescriptor(value,key); if(!descriptor || !Object.prototype.hasOwnProperty.call(descriptor,"value")) continue; item=descriptor.value; } catch (_) { continue; }
     out[key] = scrubConflictingCarry(item, desired, depth + 1, seen);
   }
   return out;
@@ -564,7 +567,7 @@ function memoryFromAnchor(anchor, current, desired) {
     domain: desired,
     primaryDomain: desired,
     selectedDomain: desired,
-    knowledgeDomain: desired === "law" ? "law" : ""
+    knowledgeDomain: ["law", "finance"].includes(desired) ? desired : ""
   };
 }
 
@@ -627,7 +630,7 @@ function applyPreparedFields(node, current, isolated, anchor) {
     if (isObj(out.memory)) out.memory = scrubConflictingCarry(out.memory, "general");
     if (isObj(out.state)) out.state = scrubConflictingCarry(out.state, "general");
     out.staleCarryBypass = true;
-  } else if (current.technicalFileWork || current.law) {
+  } else if (current.technicalFileWork || current.law || desired === "finance") {
     if (isObj(out.previousMemory)) out.previousMemory = scrubConflictingCarry(out.previousMemory, desired);
     if (isObj(out.memory)) out.memory = scrubConflictingCarry(out.memory, desired);
     if (isObj(out.turnMemory)) out.turnMemory = scrubConflictingCarry(out.turnMemory, desired);
@@ -636,16 +639,23 @@ function applyPreparedFields(node, current, isolated, anchor) {
     out.noOlderDomainOverride = true;
   }
 
-  if (current.anchor || current.technicalFileWork || current.law || current.shortFollowup) {
+  if (current.anchor || current.technicalFileWork || current.law || current.shortFollowup || desired === "finance") {
     out.domain = desired;
     out.requestedDomain = desired;
     out.primaryDomain = desired;
     out.selectedDomain = desired;
     out.intent = intent;
+    const currentRouting = isObj(out.routing) ? out.routing : {};
+    // Route cleanup must not erase the live router's confidence or fail-closed
+    // evidence. Otherwise the finalizer defaults a low score to medium trust.
+    const livePolicy = {};
+    for (const key of ["domainConfidence", "domainConcierge", "responseShaping"]) {
+      if (isObj(currentRouting[key])) livePolicy[key] = currentRouting[key];
+    }
     out.routing = {
-      ...(isObj(out.routing) ? scrubConflictingCarry(out.routing, desired) : {}),
+      ...scrubConflictingCarry(currentRouting, desired), ...livePolicy,
       domain: desired, primaryDomain: desired, selectedDomain: desired,
-      knowledgeDomain: desired === "law" ? "law" : "",
+      knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
       intent, subIntent: current.shortFollowup ? current.followupKind : current.kind,
       routeLock: true, routeAmbiguous: false, noCrossDomainBleed: true,
       continuationAuthority: current.shortFollowup ? (anchor ? "immediate_previous_accepted_turn" : (isolated ? "isolated_session_no_prior_turn" : "no_reliable_immediate_anchor")) : "current_explicit_turn",
@@ -657,7 +667,7 @@ function applyPreparedFields(node, current, isolated, anchor) {
       intent, subIntent: current.shortFollowup ? current.followupKind : current.kind,
       confidence: anchor || !current.shortFollowup ? 1 : 0.55,
       source: current.shortFollowup ? "immediate_continuation_authority" : "current_turn_authority",
-      knowledgeDomain: desired === "law" ? "law" : "",
+      knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
       routeLock: true, noCrossDomainBleed: true
     };
     out.currentTurnAuthoritative = true;
@@ -849,7 +859,7 @@ function enforceRouterResult(result, input) {
   if (result.ok === false || result.blocked === true || result.requiresRetry === true ||
       result.routeFailClosed === true || result.awaitingMarion === true) return result;
   const anchor = current.shortFollowup ? extractContinuationAnchor(input) : null;
-  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup;
+  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup || explicitDomainFromText(current.raw)==="finance";
   if (!enforce) return result;
   const desired = desiredDomain(input, current, anchor) || "general";
   const intent = desiredIntent(desired, current);
@@ -861,7 +871,7 @@ function enforceRouterResult(result, input) {
     subIntent: current.shortFollowup ? current.followupKind : current.kind,
     confidence: current.shortFollowup && !anchor ? 0.55 : 1,
     reason: current.shortFollowup ? (anchor ? "immediate_previous_turn_continuity" : "continuation_anchor_missing") : "current_explicit_turn_precedence",
-    knowledgeDomain: desired === "law" ? "law" : "",
+    knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
     knowledgeDomainExplicit: desired === "law",
     secondaryDomains: [],
     routeLock: true, noCrossDomainBleed: true,
@@ -870,7 +880,7 @@ function enforceRouterResult(result, input) {
   out.routing = {
     ...(isObj(out.routing) ? out.routing : {}),
     domain: desired, primaryDomain: desired, selectedDomain: desired,
-    knowledgeDomain: desired === "law" ? "law" : "",
+    knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
     intent, subIntent: current.shortFollowup ? current.followupKind : current.kind,
     mode: current.shortFollowup ? "immediate_continuation" : "private_conversation",
     depth: current.followupKind === "depth" ? "deep" : "relational",
@@ -883,7 +893,7 @@ function enforceRouterResult(result, input) {
   out.domain = desired;
   out.primaryDomain = desired;
   out.selectedDomain = desired;
-  out.knowledgeDomain = desired === "law" ? "law" : "";
+  out.knowledgeDomain = ["law", "finance"].includes(desired) ? desired : "";
   out.intent = intent;
   out.effectivePrompt = effectivePromptFor(current, anchor);
   out.continuityAnchor = anchor || null;
@@ -901,6 +911,9 @@ function currentTurnCertified(value, input) {
   const turnId = firstText(input.turnId, isObj(input.meta) ? input.meta.turnId : "");
   const finalTurnId = firstText(isObj(f.meta) ? f.meta.turnId : "", f.turnId);
   if (!turnId || !finalTurnId || turnId !== finalTurnId) return false;
+  const sessionId = sessionIdFrom(input);
+  if (!sessionId || f.sessionId !== sessionId) return false;
+  try { if (!require("./marionFinalEnvelope.js").validateReplyContract(f).ok) return false; } catch (_) { return false; }
   if (value.ok !== true || value.final !== true || value.marionFinal !== true ||
       value.canEmit !== true || f.ok !== true || f.final !== true ||
       f.marionFinal !== true || f.canEmit !== true || f.currentTurnBound !== true ||
@@ -925,7 +938,7 @@ function currentTurnCertified(value, input) {
 function enforceResult(result, input) {
   if (!isPrivateMarionContext(input)) return result;
   const current = classifyCurrentTurn(input);
-  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup;
+  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup || explicitDomainFromText(current.raw)==="finance";
   if (!enforce || !isObj(result)) return result;
   // Non-final and rejected candidates must reach the canonical gate unchanged.
   // In particular, never turn a Composer draft into a final packet.
@@ -966,14 +979,14 @@ function scrubStateForCurrentTurn(state, input) {
   if (!isPrivateMarionContext(input) || !isObj(state)) return state;
   const current = classifyCurrentTurn(input);
   const anchor = current.shortFollowup ? extractContinuationAnchor(input) : null;
-  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup;
+  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup || explicitDomainFromText(current.raw)==="finance";
   if (!enforce) return state;
   const desired = desiredDomain(input, current, anchor) || "general";
   let out = cleanConflictingMetadata(state, desired);
   out.domain = desired;
   out.primaryDomain = desired;
   out.selectedDomain = desired;
-  out.knowledgeDomain = desired === "law" ? "law" : "";
+  out.knowledgeDomain = ["law", "finance"].includes(desired) ? desired : "";
   out.intent = desiredIntent(desired, current);
   out.currentTurnAuthorityVersion = VERSION;
   out.currentTurnClass = current.kind;
@@ -1305,6 +1318,20 @@ module.exports = {
   api.enforceResult = function () {
     const input = arguments[1];
     const original = arguments[0];
+    // An envelope claiming certification for a different session/turn must
+    // never be returned as an accepted result. Drafts without certification
+    // still proceed to the canonical finalizer (no new authority here).
+    const f = isObj(original) && isObj(original.finalEnvelope) ? original.finalEnvelope : {};
+    if (isPrivateMarionContext(input) && (f.final === true || f.marionFinal === true) &&
+        original.ok !== false && original.requiresRetry !== true && f.requiresRetry !== true &&
+        f.completionStatus?.complete !== false && f.adaptiveTrustVerification?.allowEmit !== false &&
+        !currentTurnCertified(original, input)) {
+      return {ok:false, final:false, marionFinal:false, canEmit:false, blocked:true,
+        requiresRetry:true, awaitingMarion:true, reply:"", text:"", spokenText:"",
+        memoryPatch:{}, sessionPatch:{}, stateSpinePatch:{},
+        error:"MARION_FINAL_AUTHORITY_REQUIRED",
+        diagnostics:{currentTurnAuthorityRejection:"invalid_certified_turn_or_session"}};
+    }
     // A rejected upstream packet must never be promoted by optional decorators.
     if (isObj(original) && (original.ok === false || original.final === false ||
         original.canEmit === false || original.blocked === true || original.requiresRetry === true)) return original;
