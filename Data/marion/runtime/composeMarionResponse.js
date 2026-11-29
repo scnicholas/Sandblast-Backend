@@ -11824,8 +11824,10 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
     const proseSteps = actionFamilies.size >= 3 && /[,;.]\s|\band\b/i.test(reply);
     const missingRequestedSteps = threeStepsRequested && !orderedSteps && !proseSteps;
     const unresponsive = nonGreetingQuestion && (genericGreeting || missingRequestedSteps);
-    const invalid = r.ok === false || r.blocked === true || r.awaitingMarion === true ||
-      r.requiresRetry === true || !reply || mismatch || unresponsive;
+    const denied = part => part.ok === false || part.blocked === true || part.awaitingMarion === true ||
+      part.requiresRetry === true || part.recoverySuggested === true || part.recoveryRequired === true ||
+      object(part.completionStatus).complete === false || object(part.adaptiveTrustVerification).allowEmit === false;
+    const invalid = [r,payload,envelope].some(denied) || !reply || mismatch || unresponsive;
     const diagnostic = {
       version: 'marion.composer.privateFinalHandoff/1.0',
       proposedReplyPresent: !!reply,
