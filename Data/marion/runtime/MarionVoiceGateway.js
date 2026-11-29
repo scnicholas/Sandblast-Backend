@@ -1416,7 +1416,7 @@ async function handleMarionAdminConversation(input, options) {
     'neonModelAdvisory', 'marionNeonAdvisory', 'neonAdvisoryUntrusted',
     '__marionNeonPrivateTicket', 'session', 'meta', 'diagnostics',
     'authorization', 'auth', 'headers', 'token', 'adminToken', 'runtimeToken',
-    'serverVerifiedAuth', 'voiceDecisionDiagnostic', 'privateRuntimeContext',
+    'serverVerifiedAuth', 'req', 'request', 'voiceDecisionDiagnostic', 'privateRuntimeContext',
     'partitionKey', 'memoryPartition', 'sessionId', 'turnId'
   ]) delete untrustedPayload[key];
   const bridgePayload = Object.assign({}, untrustedPayload, {
@@ -1956,3 +1956,25 @@ try {
   api.__marionSelfLearningAdminCaptureV1 = true;
 })();
 /* MARION_SELF_LEARNING_ADMIN_CAPTURE_V1_END */
+
+/* MARION_VERIFIED_GATEWAY_SCOPE_R1: internal authentication provenance, not client flags. */
+(function(){
+  const api=module.exports, previous=api.handleMarionAdminConversation;
+  if(typeof previous!=="function")return;
+  api.handleMarionAdminConversation=async function(input,options){
+    const opts=options&&typeof options==='object'?options:{};
+    const admitted=gatewayVerifiedPrincipal(opts,['owner','admin','administrator']) &&
+      (opts.adminVerified===true||opts.adminVoiceVerified===true||opts.adminVoiceTokenVerified===true||
+       opts.serverSideAdminVoiceAuth===true||opts.serverSideAdminAuth===true||opts.trustedServerAuth===true||
+       hasOptionAdminVoiceProof(opts.authorization||{})||hasOptionAdminVoiceProof(opts.output||{}));
+    if(!admitted)return previous.apply(this,arguments);
+    const principal=opts.serverVerifiedAuth, desc=Object.getOwnPropertyDescriptor(principal,'turnId');
+    const turnId=desc&&typeof desc.value==='string'&&desc.value?desc.value:randomUUID();
+    const field=k=>Object.getOwnPropertyDescriptor(principal,k)?.value;
+    const scopedPrincipal={verified:field('verified'),sessionVerified:field('sessionVerified'),verifiedBy:field('verifiedBy'),role:field('role'),sessionId:field('sessionId'),turnId};
+    try {
+      const lock=require('./privateOperatorBoundaryLock.js');
+      return await lock.withVerifiedGatewayTurn(scopedPrincipal,turnId,()=>previous.call(this,input,{...opts,serverVerifiedAuth:scopedPrincipal}));
+    } catch (_) {return rejectedMarionTextResponse('MARION_VERIFIED_SCOPE_UNAVAILABLE');}
+  };
+})();
