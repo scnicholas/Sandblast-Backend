@@ -4,9 +4,9 @@
  * from a server-created, session-verified options context. Request bodies,
  * headers, role labels, and delivery booleans never authenticate an operator. */
 const crypto=require('crypto');
-const VERSION='nyx.marion.phase3d.voiceTextParityIdentityDriftHardlock/2.1-cycle-safe-dependencies';
+const VERSION='nyx.marion.phase3d.voiceTextParityIdentityDriftHardlock/2.2-request-scoped-boundary';
 const PUBLIC_AGENT='Nyx',PRIVATE_AGENT='Marion',OPERATOR_NAME='Mac';
-const REPLY_KEYS=['reply','text','answer','response','message','output','displayReply','publicReply','visibleReply','finalReply','authoritativeReply','spokenText','speechText'];
+const REPLY_KEYS=['reply','text','answer','response','message','output','displayReply','publicReply','visibleReply','finalReply','authoritativeReply','directReply','adminReply','marionReply','privateReply','spokenText','speechText'];
 const SPOKEN_KEYS=new Set(['spokenText','speechText']);
 const PUBLIC_SOURCE_RE=/(?:sandblast_channel_widget|cosmos-widget|nyx-widget|public_interface|webflow|sandblast\.channel)/i;
 const ADMIN_ROUTE_RE=/(?:\/api\/marion\/admin\/conversation|\/api\/marion\/admin\/voice|\/marion\/admin\/conversation|\/marion\/admin\/voice)/i;
@@ -101,14 +101,16 @@ function classifyTurn(input){
   const answerClass=operator?'operator_private':answerClassForPrompt(prompt),privateSpoof=scope==='public'&&PRIVATE_SPOOF_RE.test(prompt);
   return{version:VERSION,scope,audience:operator?'operator':'public',surfaceAgent:operator?PRIVATE_AGENT:PUBLIC_AGENT,inputChannel:voice?'voice':'text',voice,answerClass,
     prompt,normalizedText:prompt,privateSpoof,publicIdentityQuestion:scope==='public'&&answerClass==='public_identity_sensitive',
-    publicPresenceCheck:scope==='public'&&answerClass==='public_presence_check',partitionKey:`${scope}:${scrubId(c.sessionId)}`,
+    publicPresenceCheck:scope==='public'&&answerClass==='public_presence_check',partitionKey:`${scope}:${operator&&resolvePrivateLock()?.bindingFor?resolvePrivateLock().bindingFor(input).session||'anonymous':(/^[a-zA-Z0-9_.:-]{1,160}$/.test(c.sessionId)?c.sessionId:'anonymous')}`,
     transcriptHash:voice?hashText(prompt):'',allowOperatorMemory:operator,allowPersonalName:operator,operatorPersonalization:operator,
     publicSurfaceOnly:!operator,adminVoiceDeliveryAllowed:false,voiceTextParityHardlock:true};
 }
-function setReplyFields(out,reply){for(const k of REPLY_KEYS)if(Object.prototype.hasOwnProperty.call(out,k)||['reply','displayReply','visibleReply','spokenText','speechText'].includes(k))out[k]=reply;return out;}
+function setReplyFields(out,reply){for(const k of REPLY_KEYS)if(typeof out[k]==='string'||(out[k]===undefined&&['reply','displayReply','visibleReply','spokenText','speechText'].includes(k)))out[k]=reply;return out;}
 function projectResult(value,context){
   if(!isObj(value))return value;
-  const c=Object.assign({},safeObj(context),{payload:value}),cls=classifyTurn(c),out=Object.assign({},value);
+  const lock=resolvePrivateLock();
+  if(lock&&typeof lock.terminalProjection==='function'){const terminal=lock.terminalProjection(value,context);if(terminal)return terminal;}
+  const c=lock&&lock.requestOnly?lock.requestOnly(context):safeObj(context),cls=classifyTurn(c),out=Object.assign({},value);
   const reply=firstText(out.reply,out.text,out.answer,out.response,out.message,out.output,out.displayReply,out.visibleReply,out.finalReply,out.spokenText,out.speechText);
   if(cls.scope==='public'){
     const safe=!reply&&(out.ok===false||out.final===false)?'':cls.answerClass==='public_identity_sensitive'||cls.answerClass==='public_presence_check'?publicReplyForClass(cls.answerClass,cls.prompt):sanitizePublicText(reply,cls.prompt);
@@ -124,7 +126,7 @@ function projectResult(value,context){
 }
 function projectVoiceInputEnvelope(envelope,context){
   if(!isObj(envelope))return envelope;
-  const ctx=Object.assign({},safeObj(context),{payload:envelope}),cls=classifyTurn(ctx),out=Object.assign({},envelope);
+  const lock=resolvePrivateLock(),ctx=lock&&lock.requestOnly?lock.requestOnly(context):safeObj(context),cls=classifyTurn(ctx),out=Object.assign({},envelope);
   out.voiceTextParityHardlock=true;out.voiceTextAnswerClass=cls.answerClass;out.partitionKey=cls.partitionKey;out.memoryPartition=cls.partitionKey;
   out.scope=cls.scope;out.audience=cls.audience;out.surfaceAgent=cls.surfaceAgent;
   if(cls.scope==='public'){out.publicSurfaceOnly=true;out.adminVoiceVerified=false;out.adminVoiceDeliveryAllowed=false;out.adminOnlyVoiceDelivery=false;
@@ -133,7 +135,7 @@ function projectVoiceInputEnvelope(envelope,context){
   out.meta=Object.assign({},safeObj(out.meta),{phase3dVoiceTextParityHardlock:true,answerClass:cls.answerClass,partitionKey:cls.partitionKey,noRawAudioStored:true});return out;
 }
 function projectAuthorizationResult(result,context){
-  if(!isObj(result))return result;const cls=classifyTurn(context||result),out=Object.assign({},result);
+  if(!isObj(result))return result;const cls=classifyTurn(context),out=Object.assign({},result);
   out.voiceTextParityHardlock=true;out.answerClass=cls.answerClass;out.partitionKey=cls.partitionKey;out.memoryPartition=cls.partitionKey;
   if(cls.scope==='public'){out.authorized=false;out.adminVoiceAllowed=false;out.marionVoiceAllowed=false;out.adminVoiceDeliveryAllowed=false;
     out.publicVoiceAllowed=true;out.authorizationState='public_nyx_voice_only';out.reason=cls.privateSpoof?'PUBLIC_VOICE_OPERATOR_SPOOF_BLOCKED':'PUBLIC_VOICE_NYX_ONLY';
@@ -141,7 +143,7 @@ function projectAuthorizationResult(result,context){
   return out;
 }
 function projectSpeechSyncEnvelope(envelope,context){
-  if(!isObj(envelope))return envelope;const cls=classifyTurn(context||envelope),out=projectResult(envelope,context);
+  if(!isObj(envelope))return envelope;const lock=resolvePrivateLock();if(lock&&lock.terminalProjection){const terminal=lock.terminalProjection(envelope,context);if(terminal)return terminal;}const cls=classifyTurn(context),out=projectResult(envelope,context);
   const raw=firstText(out.spokenText,out.speechText,out.reply,out.displayReply);
   const speech=cls.scope==='public'?sanitizePublicText(raw,cls.prompt):clip(raw,1800);
   out.spokenText=speech;out.speechText=speech;out.noRawAudio=true;out.audioStored=false;out.rawAudioStored=false;return out;
