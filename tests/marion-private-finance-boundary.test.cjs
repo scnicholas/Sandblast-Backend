@@ -37,8 +37,10 @@ const snapshot = packet => {
     signed:typeof f.marionFinalSignature==='string'&&f.marionFinalSignature.length>0,
     completion:c.complete===true,trust:t.allowEmit===true,
     authorityStage:allowed(d.authorityFailureStage),
-    builderReason:allowed(d.finalBuilderFailureReason),
-    finalizerProvenance:(()=>{const v=d.finalBuilderRejectionProvenance;const x=v&&typeof v==='object'?v:{};return {present:x.present===true,terminalReason:allowed(x.terminalReason),replyValidationReasons:Array.isArray(x.replyValidationReasons)?x.replyValidationReasons.filter(x=>allowed(x)!=='unknown').slice(0,12):[],envelopeContractReasons:Array.isArray(x.envelopeContractReasons)?x.envelopeContractReasons.filter(x=>allowed(x)!=='unknown').slice(0,12):[],upstreamFatal:x.upstreamFatal===true,upstreamBlocked:x.upstreamBlocked===true,upstreamRetry:x.upstreamRetry===true,turnMetaConsistent:x.turnMetaConsistent===true,
+    builderReason:allowed(d.finalBuilderFailureReason || d.finalAuthorityTerminalReason),
+    sessionBindingInspection:(()=>{const q=d.sessionBindingInspection||{};return Object.fromEntries(['requestSessionPresent','envelopeSessionPresent','outerSessionPresent','outerSessionMatchesRequest','nestedSessionMatchesOuter','envelopeTurnPresent','envelopeTurnMatchesRequest','envelopeContractValid'].map(k=>[k,typeof q[k]==='boolean'?q[k]:null]));})(),
+    sessionBindingStages:Array.isArray(d.sessionBindingStages)?d.sessionBindingStages.slice(0,40).map(q=>({stage:allowed(q.stage),...Object.fromEntries(['sessionPresent','sessionMatches','outerSessionMatches','turnMatches','final','envelopePresent'].map(k=>[k,q[k]===true]))})):[],
+    finalizerProvenance:(()=>{const v=d.finalBuilderRejectionProvenance||d.financeFinalizerProvenance;const x=v&&typeof v==='object'?v:{};return {present:x.present===true,terminalReason:allowed(x.terminalReason),replyValidationReasons:Array.isArray(x.replyValidationReasons)?x.replyValidationReasons.filter(x=>allowed(x)!=='unknown').slice(0,12):[],envelopeContractReasons:Array.isArray(x.envelopeContractReasons)?x.envelopeContractReasons.filter(x=>allowed(x)!=='unknown').slice(0,12):[],upstreamFatal:x.upstreamFatal===true,upstreamBlocked:x.upstreamBlocked===true,upstreamRetry:x.upstreamRetry===true,turnMetaConsistent:x.turnMetaConsistent===true,
       completionReason:allowed(x.completionReason),completionComplete:x.completionComplete===true,trustAllowEmit:x.trustAllowEmit===true,
       trustReasons:Array.isArray(x.trustReasons)?x.trustReasons.filter(y=>allowed(y)!=='unknown').slice(0,12):[],
       finalReplyReasons:Array.isArray(x.finalReplyReasons)?x.finalReplyReasons.filter(y=>allowed(y)!=='unknown').slice(0,12):[],
@@ -130,6 +132,9 @@ test('private finance follows authenticated Gateway -> Composer -> Final Envelop
   assert.ok(recorded.bridge[0].handoff.turnIdsMatch && recorded.bridge[0].handoff.sessionIdsMatch && recorded.bridge[0].handoff.partitionsMatch,'Trusted identity must match');
   assert.ok(rawCertified(bridgeRaw),'Bridge must return a genuinely certified final before Gateway normalization');
   assert.ok(rawCertified(result),'Gateway must preserve the certified final');
+  assert.equal(bridgeRaw.finalEnvelope.sessionId,opts.serverVerifiedAuth.sessionId,'Bridge must retain the authenticated session');
+  assert.equal(result.finalEnvelope.sessionId,opts.serverVerifiedAuth.sessionId,'Gateway must retain the authenticated session');
+  assert.equal(result.finalEnvelope.meta.turnId,opts.serverVerifiedAuth.turnId,'Gateway must retain the authenticated turn');
 });
 
 
