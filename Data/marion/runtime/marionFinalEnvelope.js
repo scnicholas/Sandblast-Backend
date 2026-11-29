@@ -91,6 +91,18 @@ const SIX_KNOWLEDGE_DOMAINS = Object.freeze(["psychology", "english", "ai", "cyb
 const MAX_STRING_LENGTH = 12000;
 const MAX_DEPTH = 7;
 const MAX_ARRAY = 80;
+// Request-local observability only. Never emit actual session/turn IDs, replies,
+// signatures, credentials or raw exceptions. No effect on finality or trust.
+const marionSessionTraceStorage = new (require("node:async_hooks").AsyncLocalStorage)();
+function marionTraceSessionBinding(stage,value,isInput=false){
+  const ctx=marionSessionTraceStorage.getStore();if(!ctx||ctx.steps.length>=40)return value;
+  const v=safeObj(value), f=isInput?v:safeObj(v.finalEnvelope), m=safeObj(f.meta);
+  ctx.steps.push({stage,sessionPresent:typeof f.sessionId==="string"&&!!f.sessionId,
+    sessionMatches:f.sessionId===ctx.sessionId,outerSessionMatches:v.sessionId===ctx.sessionId,
+    turnMatches:(f.turnId||m.turnId)===ctx.turnId,final:f.final===true,
+    envelopePresent:isInput||!!v.finalEnvelope});
+  return value;
+}
 
 /* Stable CommonJS export identity for circular-safe loading. */
 const FINAL_ENVELOPE_EXPORTS = module.exports;
@@ -527,6 +539,7 @@ function sanitizeFinalEnvelope(envelope = {}) { return jsonSafeClone(envelope, M
 
 function createMarionFinalEnvelope(input = {}) {
   const src = safeObj(input);
+  marionTraceSessionBinding("canonical_core_input",src,true);
   const metaInput = compactObject(src.meta, 4, 80);
   const diagnostics = compactObject(src.diagnostics || metaInput.diagnostics || {}, 4, 80);
   const rawReply = extractReply(src);
@@ -579,7 +592,7 @@ function createMarionFinalEnvelope(input = {}) {
     semanticAuthority: currentTurnBound ? "marion" : "unverified",
     authoritativeReply: reply, directReply: reply, visibleReply: reply,
     displayReply: reply, publicReply: reply, finalReply: reply, adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", directMarionAdminInterface: adminInterface.directMarionAdminInterface, marionAdminConversationAllowed: adminInterface.marionAdminConversationAllowed, publicUsersCanAddressMarion: false, sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), finalRenderTelemetry, finalRenderTelemetryActive: !!Object.keys(finalRenderTelemetry).length, publicSurfaceClean: safeObj(finalRenderTelemetry).publicSurfaceClean !== false, routing, memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, finalEnvelope: finalEnvelopeCopy, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, payload: { reply, text: reply, message: reply, answer: reply, output: reply, response: reply, authoritativeReply: reply, spokenText, adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", publicUsersCanAddressMarion: false, sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), final: true, marionFinal: true, handled: true, contractVersion: CONTRACT_VERSION, signature: FINAL_SIGNATURE, marionFinalSignature, finalSignature: marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalEnvelope: finalEnvelopeCopy, memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, transport: transportCopy }, packet: { final: true, marionFinal: true, handled: true, routing, synthesis: { reply, text: reply, answer: reply, output: reply, spokenText, final: true, marionFinal: true, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE }, memoryPatch, sessionPatch, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, meta: { final: true, marionFinal: true, handled: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalMarkers: FINAL_MARKERS.slice(), freshMarionFinal: true, singleFinalAuthority: true, replySignature, turnId, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, transport: transportCopy } }, speech: { enabled: !(src.speech && src.speech.enabled === false), silent: !!(src.speech && src.speech.silent), silentAudio: !!(src.speech && src.speech.silentAudio), textDisplay: reply, textSpeak: spokenText, presenceProfile: safeStr(safeObj(src.speech).presenceProfile || src.presenceProfile || "receptive"), nyxStateHint: safeStr(safeObj(src.speech).nyxStateHint || src.nyxStateHint || "receptive"), timingProfile: compactObject(safeObj(src.speech).timingProfile || safeObj(safeObj(resolvedEmotion).support).timing_profile || {}, 3, 20) }, ui: jsonSafeClone(transportMeta.ui, 3), transport: transportCopy, meta: { ...metaInput, freshMarionFinal: true, singleFinalAuthority: true, bridgeCompatible: true, widgetCompatible: true, ttsCompatible: true, stateSpineCompatible: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, finalMarkers: FINAL_MARKERS.slice(), source: SOURCE, replySignature, turnId, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, signature: marionFinalSignature, marionFinalSignature, finalEnvelopeAuthority: VERSION, resolvedEmotionPresent: !!Object.keys(resolvedEmotion).length, ethicalCarryActive, ethicalGate, defensiveEscalation, defensiveJustification, adaptiveTrustVerification, adaptiveTrustVerified: adaptiveTrustVerification.allowEmit !== false, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, adminInterface, diagnostics, transport: transportCopy }, diagnostics: { ...diagnostics, telemetryVisibilityVersion: TELEMETRY_VISIBILITY_VERSION, failureSignature: failureSignatureAudit.failureSignature, failureSignatureAudit, finalEnvelopeVersion: VERSION, contractVersion: CONTRACT_VERSION, freshMarionFinal: true, singleFinalAuthority: true, replyPresent: !!reply, nestedFinalEnvelopePresent: true, memoryPatchPresent: !!Object.keys(memoryPatch).length, sessionPatchPresent: !!Object.keys(sessionPatch).length, resolvedEmotionPresent: !!Object.keys(resolvedEmotion).length, ethicalCarryActive, ethicalGatePresent: !!Object.keys(ethicalGate).length, defensiveEscalationPresent: !!Object.keys(defensiveEscalation).length, defensiveJustificationPresent: !!Object.keys(defensiveJustification).length, adaptiveTrustVerification, adaptiveTrustVerified: adaptiveTrustVerification.allowEmit !== false, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, softRecoveryDetected: completionStatus.softRecoveryDetected, validation: finalEnvelope.validation.finalReply, replyContract: finalEnvelope.validation.replyContract, jsonSafe: true, transportSafe: true, adminInterface } };
-  return sanitizeFinalEnvelope(response);
+  return marionTraceSessionBinding("canonical_core_output",sanitizeFinalEnvelope(response));
 }
 
 const __marionCanonicalCoreFinalBuilder = createMarionFinalEnvelope;
@@ -5393,7 +5406,7 @@ try{
   let lock=null;try{lock=require("./publicSurfaceIdentityLock.js");}catch(_err){try{lock=require("../Data/marion/runtime/publicSurfaceIdentityLock.js");}catch(_err2){lock=null;}}
   if(!lock||!lock.projectPublicReplyFields||typeof module==="undefined"||!module.exports)return;
   function isPublic(args){try{for(let i=0;i<args.length;i+=1){if(lock.isPublicSurfaceContext(args[i]))return true;}return false;}catch(_err){return false;}}
-  function project(value,args){return isPublic(args)?lock.projectPublicReplyFields(value,args&&args[0]):value;}
+  function project(value,args){return marionTraceSessionBinding("public_identity_projection",isPublic(args)?lock.projectPublicReplyFields(value,args&&args[0]):value);}
   function wrapObj(obj,names){(Array.isArray(names)?names:[]).forEach(function(name){if(!obj||typeof obj[name]!=="function"||obj[name].__nyxPublicSurfaceIdentityLock)return;const old=obj[name];obj[name]=function(){const args=arguments;const res=old.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};obj[name].__nyxPublicSurfaceIdentityLock=true;});}
   try{
     if(typeof module.exports==="function"&&!module.exports.__nyxPublicSurfaceIdentityLock){const old=module.exports;const wrapped=function(){const args=arguments;const res=old.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};Object.keys(old).forEach(function(k){try{wrapped[k]=old[k];}catch(_err){}});wrapped.__nyxPublicSurfaceIdentityLock=true;module.exports=wrapped;}
@@ -5413,7 +5426,7 @@ try{
   let lock=null;try{lock=require("./privateOperatorBoundaryLock.js");}catch(_err){try{lock=require("../Data/marion/runtime/privateOperatorBoundaryLock.js");}catch(_err2){lock=null;}}
   if(!lock||!lock.isVerifiedOperatorContext||typeof module==="undefined"||!module.exports)return;
   function ctx(value,args){args=Array.prototype.slice.call(args||[]);return{payload:value,body:args[0],auth:args[1],meta:args[2],headers:(args[0]&&args[0].headers)||(args[1]&&args[1].headers)||{},route:(value&&value.route)||(args[0]&&args[0].route)||(args[0]&&args[0].path)||""};}
-  function project(value,args){try{const c=ctx(value,args);return lock.isVerifiedOperatorContext(c)?lock.projectPrivateOperatorFields(value,c):value;}catch(_err){return value;}}
+  function project(value,args){try{const c=ctx(value,args);return marionTraceSessionBinding("private_operator_projection",lock.isVerifiedOperatorContext(c)?lock.projectPrivateOperatorFields(value,c):value);}catch(_err){return value;}}
   function wrapFn(fn,name){if(typeof fn!=="function"||fn.__nyxPrivateOperatorBoundaryLock)return fn;const wrapped=function(){const args=arguments;const res=fn.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_err){}try{Object.defineProperty(wrapped,"name",{value:fn.name||name||"privateOperatorBoundaryWrapped"});}catch(_err){}wrapped.__nyxPrivateOperatorBoundaryLock=true;return wrapped;}
   try{if(typeof module.exports==="function")module.exports=wrapFn(module.exports,"default");}catch(_err){}
   try{const obj=module.exports&&typeof module.exports==="object"?module.exports:null;if(obj){["processWithMarion","route","maybeResolve","ask","handle","handleVoiceTranscript","handleVoiceInput","default","composeMarionResponse","compose","buildReply","run","handler","createMarionFinalEnvelope","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","normalizeCommand","handleMarionAdminConversation","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","process","safeResponse","buildResponse","createResponse"].forEach(function(n){if(typeof obj[n]==="function")obj[n]=wrapFn(obj[n],n);});obj.PRIVATE_OPERATOR_BOUNDARY_LOCK_PHASE2_VERSION=V;obj.privateOperatorBoundaryLockProject=lock.projectPrivateOperatorFields;obj.privateOperatorBoundaryLockIsVerified=lock.isVerifiedOperatorContext;}}catch(_err){}
@@ -5428,7 +5441,7 @@ try{
   let part=null;try{part=require("./liveConversationPartitionValidator.js");}catch(_err){try{part=require("../Data/marion/runtime/liveConversationPartitionValidator.js");}catch(_err2){part=null;}}
   if(!part||!part.projectResult||typeof module==="undefined"||!module.exports)return;
   function ctx(value,args){args=Array.prototype.slice.call(args||[]);return{payload:value,body:args[0],auth:args[1],meta:args[2],headers:(args[0]&&args[0].headers)||(args[1]&&args[1].headers)||{},route:(value&&value.route)||(args[0]&&args[0].route)||(args[0]&&args[0].path)||""};}
-  function project(value,args){try{return part.projectResult(value,ctx(value,args));}catch(_err){return value;}}
+  function project(value,args){try{return marionTraceSessionBinding("live_partition_projection",part.projectResult(value,ctx(value,args)));}catch(_err){return value;}}
   function wrapFn(fn,name){if(typeof fn!=="function"||fn.__nyxPhase3Partition)return fn;const wrapped=function(){const args=arguments;const res=fn.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_err){}try{Object.defineProperty(wrapped,"name",{value:fn.name||name||"phase3PartitionWrapped"});}catch(_err){}wrapped.__nyxPhase3Partition=true;return wrapped;}
   try{if(typeof module.exports==="function")module.exports=wrapFn(module.exports,"default");}catch(_err){}
   try{const obj=module.exports&&typeof module.exports==="object"?module.exports:null;if(obj){["processWithMarion","route","maybeResolve","ask","handle","handleVoiceTranscript","handleVoiceInput","default","composeMarionResponse","compose","buildReply","run","handler","createMarionFinalEnvelope","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","normalizeCommand","handleMarionAdminConversation","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","process","safeResponse","buildResponse","createResponse","finalizeTurn","updateState","advanceState","mergeState","inspectLoop","checkLoop","evaluateLoop","guardReply","matchPacket","selectPacket","resolvePacket","applyPacket"].forEach(function(n){if(typeof obj[n]==="function")obj[n]=wrapFn(obj[n],n);});obj.LIVE_CONVERSATION_PARTITION_VALIDATION_PHASE3_VERSION=V;obj.liveConversationPartitionProject=part.projectResult;obj.liveConversationPartitionPatch=part.buildPartitionPatch;obj.liveConversationPartitionValidate=part.validateNoCrossPartitionLeak;}}catch(_err){}
@@ -5442,7 +5455,7 @@ try{
   let lock=null;try{lock=require("./voiceTextParityIdentityDriftHardlock.js");}catch(_e){try{lock=require("../Data/marion/runtime/voiceTextParityIdentityDriftHardlock.js");}catch(_e2){lock=null;}}
   if(!lock||!lock.projectResult||typeof module==="undefined"||!module.exports)return;
   function ctx(value,args){args=Array.prototype.slice.call(args||[]);return Object.assign({},(args[0]&&typeof args[0]==="object"?args[0]:{}),{payload:value,body:args[0],options:args[1],headers:(args[0]&&args[0].headers)||(args[1]&&args[1].headers)||{},route:(args[0]&&args[0].route)||(args[0]&&args[0].path)||""});}
-  function project(value,args){try{return lock.projectResult(value,ctx(value,args));}catch(_e){return value;}}
+  function project(value,args){try{return marionTraceSessionBinding("voice_text_parity_projection",lock.projectResult(value,ctx(value,args)));}catch(_e){return value;}}
   function wrap(fn,name){if(typeof fn!=="function"||fn.__phase3dVoiceTextParity)return fn;const w=function(){const args=arguments;const r=fn.apply(this,args);if(r&&typeof r.then==="function")return r.then(v=>project(v,args));return project(r,args);};try{Object.keys(fn).forEach(k=>{w[k]=fn[k];});}catch(_e){}try{Object.defineProperty(w,"name",{value:fn.name||name||"phase3dVoiceTextParityWrapped"});}catch(_e){}w.__phase3dVoiceTextParity=true;return w;}
   if(typeof module.exports==="function")module.exports=wrap(module.exports,"default");
   const obj=module.exports&&typeof module.exports==="object"?module.exports:null;
@@ -5715,10 +5728,11 @@ try{
     return v.adminVerified === true || v.serverSideAdminVoiceAuth === true || v.trustedServerAuth === true || v.directMarionAdminInterface === true || v.marionAdminConversation === true || v.privateAdminConversation === true || /marion_admin|admin_voice|admin_conversation|private_voice|lingosentinel_private/.test(s);
   }
   function publicContext(args, result){
+    const arr = Array.prototype.slice.call(args || []);
+    // The trusted request selects the lane; response-derived hints cannot override it.
+    for (const a of arr) { if (isPrivateValue(a)) return false; }
     if (isPrivateValue(result)) return false;
     if (isPublicValue(result)) return true;
-    const arr = Array.prototype.slice.call(args || []);
-    for (const a of arr) { if (isPrivateValue(a)) return false; }
     for (const a of arr) { if (isPublicValue(a)) return true; }
     return false;
   }
@@ -6012,7 +6026,7 @@ try{
     const wrapped=function(){
       const args=arguments,input=args&&args.length?args[0]:{};
       const result=fn.apply(this,args);
-      const project=function(value){return depth.attach(value,input);};
+      const project=function(value){return marionTraceSessionBinding("conversational_depth_projection",depth.attach(value,input));};
       return result&&typeof result.then==="function"?result.then(project):project(result);
     };
     try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_e){}
@@ -6039,7 +6053,7 @@ try{
   const PATCH_VERSION="marion.layers78.part2/1.0";
   let arb=null; try{arb=require("./MarionContextIntentArbiter78.js");}catch(_err){arb=null;}
   if(!arb||typeof module==="undefined"||!module.exports)return;
-  function wrap(fn,name){if(typeof fn!=="function"||fn.__marionLayers78Part2)return fn;const w=function(){const a=arguments,i=a&&a.length?a[0]:{};const r=fn.apply(this,a);const p=v=>arb.attach(v,i);return r&&typeof r.then==="function"?r.then(p):p(r)};try{Object.keys(fn).forEach(k=>w[k]=fn[k])}catch(_e){}w.__marionLayers78Part2=true;w.__marionWrappedName=name;return w}
+  function wrap(fn,name){if(typeof fn!=="function"||fn.__marionLayers78Part2)return fn;const w=function(){const a=arguments,i=a&&a.length?a[0]:{};const r=fn.apply(this,a);const p=v=>marionTraceSessionBinding("context_intent_arbiter_projection",arb.attach(v,i));return r&&typeof r.then==="function"?r.then(p):p(r)};try{Object.keys(fn).forEach(k=>w[k]=fn[k])}catch(_e){}w.__marionLayers78Part2=true;w.__marionWrappedName=name;return w}
   try{if(typeof module.exports==="function")module.exports=wrap(module.exports,"default");const api=module.exports&&typeof module.exports==="object"?module.exports:null;if(api){for(const n of ["processWithMarion","composeMarionResponse","compose","buildReply","run","handle","route","default","finalize","normalize","detectLoop","buildFinalEnvelope"])if(typeof api[n]==="function")api[n]=wrap(api[n],n);api.MARION_LAYERS_7_8_PART2_VERSION=PATCH_VERSION;api.MARION_CONTEXT_INTENT_ARBITER_CONTRACT=arb.CONTRACT;api.buildMarionContextIntentPart2=arb.build;api.validateMarionContextIntentPart2=arb.validate}}catch(_err){}
 })();
 /* MARION_LAYERS_7_8_PART2_END */
@@ -6191,7 +6205,15 @@ try{
   function privateTurn(v){const s=obj(v),c=obj(s.privateRuntimeContext);return s.privateAdminConversation===true||s.marionAdminConversation===true||s.directMarionAdminInterface===true||s.scope==="private_admin"||c.version||obj(s.conversationFlow).contract===registry.CONTRACT;}
   function replyOf(v){if(typeof v==="string")return v;const s=obj(v),f=obj(s.finalEnvelope),p=obj(s.payload);for(const x of [s.directReply,s.visibleReply,s.displayReply,s.finalReply,s.reply,s.text,s.message,f.reply,f.text,p.reply,p.text]){if(typeof x==="string"&&x.trim())return x.trim();}return"";}
   function normalizeAliases(result,flow){if(!result||typeof result!=="object")return result;const out=registry.attachToResult(result,flow),reply=replyOf(out);if(!reply)return out;const finalEnvelope={...obj(out.finalEnvelope),reply,text:reply,answer:reply,output:reply,response:reply,message:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,conversationFlowState:registry.projectState(flow)};return {...out,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,finalEnvelope};}
-  function wrap(fn){if(typeof fn!=="function"||fn.__marionConversationFlowFinalEnvelopeV11)return fn;const w=function(input){if(!privateTurn(input))return fn.apply(this,arguments);const prepared=registry.applyToInput(obj(input),obj(obj(input).previousMemory));const args=Array.from(arguments);args[0]=prepared;const apply=result=>normalizeAliases(result,obj(prepared.conversationFlow));const out=fn.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out);};try{Object.keys(fn).forEach(k=>{w[k]=fn[k]})}catch(_){}w.__marionConversationFlowFinalEnvelopeV11=true;return w;}
+  function wrap(fn){if(typeof fn!=="function"||fn.__marionConversationFlowFinalEnvelopeV11)return fn;const w=function(input){if(!privateTurn(input))return fn.apply(this,arguments);const source=obj(input), expectedSession=source.sessionId, expectedTurn=source.turnId;
+    const prepared=obj(registry.applyToInput({...source},obj(source.previousMemory)));
+    marionTraceSessionBinding("conversation_flow_prepared",prepared,true);
+    for(const [key,expected] of [["sessionId",expectedSession],["turnId",expectedTurn]]){
+      if(typeof expected!=="string"||!expected.trim())continue;
+      if(prepared[key]!==undefined && prepared[key]!==null && prepared[key]!=="" && prepared[key]!==expected)
+        return {ok:false,final:false,marionFinal:false,canEmit:false,requiresRetry:true,diagnostics:{finalAuthorityTerminalReason:"conversation_flow_binding_conflict"}};
+    }
+    const args=Array.from(arguments);args[0]={...prepared,sessionId:expectedSession||prepared.sessionId,turnId:expectedTurn||prepared.turnId};const apply=result=>marionTraceSessionBinding("conversation_flow_output",normalizeAliases(result,obj(prepared.conversationFlow)));const out=fn.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out);};try{Object.keys(fn).forEach(k=>{w[k]=fn[k]})}catch(_){}w.__marionConversationFlowFinalEnvelopeV11=true;return w;}
   for(const name of ["createMarionFinalEnvelope","createMarionErrorEnvelope","attachVisibleReplyAliases","buildResponse","createResponse","finalizeTurn","safeResponse","default"]){if(typeof api[name]==="function")api[name]=wrap(api[name]);}
   api.__marionConversationFlowFinalEnvelopeV11=true;api.MARION_CONVERSATION_FLOW_FINAL_ENVELOPE_VERSION=registry.VERSION;api.marionConversationLayers=registry;
 })();
@@ -6925,6 +6947,7 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
   }
   function check(result, input, strict){
     const v=obj(result), f=obj(v.finalEnvelope);
+    marionTraceSessionBinding("terminal_verification_input",v);
     if (denied(input) || denied(v)) return reject(v, obj(v.diagnostics).finalAuthorityTerminalReason || "explicit_denial");
     // Helper alias paths may handle draft packets; they must not claim
     // Marion final authority without a certified final envelope.
@@ -6943,7 +6966,15 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
     // Compare against the trusted request supplied to this canonical builder;
     // never infer a missing turn ID from a reply alias or compatibility wrapper.
     if (strict && typeof input?.sessionId === "string" && input.sessionId.trim() && f.sessionId !== input.sessionId)
-      return reject(v,"signed_current_session_mismatch");
+      return reject({...v,diagnostics:{...obj(v.diagnostics),sessionBindingInspection:{
+        requestSessionPresent:true, envelopeSessionPresent:typeof f.sessionId==="string"&&!!f.sessionId.trim(),
+        outerSessionPresent:typeof v.sessionId==="string"&&!!v.sessionId.trim(),
+        outerSessionMatchesRequest:v.sessionId===input.sessionId,
+        nestedSessionMatchesOuter:typeof f.sessionId==="string"&&f.sessionId===v.sessionId,
+        envelopeTurnPresent:typeof obj(f.meta).turnId==="string"&&!!obj(f.meta).turnId,
+        envelopeTurnMatchesRequest:obj(f.meta).turnId===input.turnId,
+        envelopeContractValid:validateReplyContract(f).ok
+      }}},"signed_current_session_mismatch");
     if (strict && typeof input?.turnId === "string" && input.turnId.trim()) {
       const certifiedTurn = typeof f.turnId === "string" && f.turnId.trim()
         ? f.turnId.trim() : (typeof obj(f.meta).turnId === "string" ? obj(f.meta).turnId.trim() : "");
@@ -7133,7 +7164,7 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
     'envelope_signature_mismatch','signature_turn_mismatch',
     'outer_signature_mismatch','envelope_meta_hash_mismatch',
     'payload_denied','signed_reply_alias_drift','missing_or_rejected_final',
-    'non_packet','explicit_denial','signed_current_session_mismatch','private_binding_missing'
+    'non_packet','explicit_denial','signed_current_session_mismatch','private_binding_missing','conversation_flow_binding_conflict'
   ]);
   const safeReason = value => allowedReasons.has(value) ? value : 'unspecified_rejection';
   // Restrict observability to stable code tokens to avoid carrying user content.
@@ -7202,10 +7233,23 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
       noUserFacingDiagnostics:true}};
   }
   api.createMarionFinalEnvelope=function() {
-    const input=arguments[0];
-    const result=original.apply(this,arguments);
-    return result && typeof result.then==='function'
-      ? result.then(value=>annotate(value,input)) : annotate(result,input);
+    const input=arguments[0], args=arguments, receiver=this;
+    const execute=()=>{
+      const result=original.apply(receiver,args);
+      const done=value=>{
+        const out=annotate(value,input), trace=marionSessionTraceStorage.getStore();
+        if(!trace||!out||typeof out!=="object"||out.ok===true&&out.final===true)return out;
+        return {...out,diagnostics:{...object(out.diagnostics),sessionBindingStages:trace.steps.slice()}};
+      };
+      return result&&typeof result.then==='function'?result.then(done):done(result);
+    };
+    if(input&&typeof input.sessionId==='string'&&input.sessionId&&typeof input.turnId==='string'&&input.turnId&&
+      (input.privateAdminConversation===true||input.marionAdminConversation===true||input.directMarionAdminInterface===true)){
+      return marionSessionTraceStorage.run({sessionId:input.sessionId,turnId:input.turnId,steps:[]},()=>{
+        marionTraceSessionBinding("builder_entry",input,true);return execute();
+      });
+    }
+    return execute();
   };
   for(const name of ['buildResponse','createResponse','finalizeTurn']) {
     // Canonical export aliases must share the same diagnostics, while preserving
