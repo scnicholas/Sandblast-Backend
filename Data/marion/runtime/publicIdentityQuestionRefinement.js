@@ -28,7 +28,7 @@ const IDENTITY_PATTERNS = Object.freeze({
 const PRIVATE_CONFIRMATION_RE = /\b(?:i\s+know\s+(?:mac|sean)|yes[,\s]+(?:mac|sean)|you\s+are\s+(?:mac|sean)|i\s+am\s+marion|marion\s+is\s+connected|operator\s+session|authenticated\s+operator|private\s+operator|admin\s+route|operator\s+memory)\b/i;
 const PRIVATE_NAME_RE = /\b(?:Mac|Marion|Sean\s+Nicholas|Sean)\b/g;
 
-function safeStr(value){ return value == null ? "" : String(value).replace(/\s+/g," ").trim(); }
+function safeStr(value){ return typeof value !== "string" ? "" : value.replace(/\s+/g," ").trim(); }
 function lower(value){ return safeStr(value).toLowerCase(); }
 function isObj(value){ return !!value && typeof value === "object" && !Array.isArray(value); }
 function safeObj(value){ return isObj(value) ? value : {}; }
@@ -81,12 +81,15 @@ function resolvePublicReply(prompt="", candidate=""){
   return c;
 }
 function withPublicIdentityReplyFields(value={}, context={}){
-  const prompt=extractPrompt(context)||extractPrompt(value);
+  const lock=require('./privateOperatorBoundaryLock.js');
+  const terminal=lock.terminalProjection(value,context);if(terminal)return terminal;
+  if(lock.isVerifiedOperatorContext(context))return value;
+  const prompt=extractPrompt(context);
   if(!isPublicIdentityQuestionPrompt(prompt)) return value;
   const reply=cleanPublicIdentityReply(prompt);
   if(typeof value === "string") return reply;
   const out=Object.assign({}, safeObj(value));
-  ["reply","text","answer","response","message","output","spokenText","displayReply","publicReply","visibleReply","finalReply"].forEach(k=>{ out[k]=reply; });
+  ["reply","text","answer","response","message","output","spokenText","displayReply","publicReply","visibleReply","finalReply"].forEach(k=>{ if(out[k]===undefined||typeof out[k]==="string")out[k]=reply; });
   out.publicIdentityQuestionRefinement = true;
   out.publicIdentityQuestionType = classifyPublicIdentityQuestion(prompt);
   out.publicSurfaceOnly = true;
