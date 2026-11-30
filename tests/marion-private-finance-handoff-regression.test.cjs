@@ -65,11 +65,25 @@ test('V91 forwards upstream context once, preserving rejection', async () => {
   const packet = {ok:false,final:false,marionFinal:false,canEmit:false,requiresRetry:true,error:'MARION_FINAL_AUTHORITY_REQUIRED'};
   const {api, observation} = bridgeWithUpstream(packet);
   const context = {marker:'trusted-context'};
-  const out = await api.handleMarionAdminConversation({text:'Private request', serverSideAdminAuth:true},context);
+  const out = await api.handleMarionAdminConversation({text:'Private request', serverSideAdminAuth:true, adminVerified:true, sessionVerified:true, authenticatedOperator:true, sessionId:'v91-test-session', turnId:'v91-test-turn'},context);
   assert.equal(observation().seen.context,context);
   assert.equal(observation().calls,1);
   assert.equal(observation().seen.input.marionAdminConversationAllowed,true);
   assert.equal(out.final,false);
   assert.equal(out.canEmit,false);
   assert.equal(out.error,packet.error);
+});
+
+test('V91 standalone serverSideAdminAuth flag cannot grant routing permission', async () => {
+  const packet={ok:false,final:false,canEmit:false};
+  const {api,observation}=bridgeWithUpstream(packet);
+  const context={marker:'trusted-context'};
+  const out=await api.handleMarionAdminConversation({text:'Private request',serverSideAdminAuth:true},context);
+  assert.equal(observation().seen.context,context);
+  assert.equal(observation().calls,1);
+  assert.equal(observation().seen.input.marionAdminConversationAllowed,false);
+  assert.equal(observation().seen.input.directMarionAdminInterface,false);
+  assert.equal(observation().seen.input.authenticatedOperator,false);
+  assert.equal(out.final,false);
+  assert.equal(out.canEmit,false);
 });
