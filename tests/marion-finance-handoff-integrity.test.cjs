@@ -7,9 +7,14 @@ const finalizer=require(path.join(runtime,'marionFinalEnvelope.js'));
 const bridge=require(path.join(runtime,'marionBridge.js'));
 const finance='How can a small business improve cash flow? Give me three concise steps.';
 const input=()=>({text:finance,userQuery:finance,turnId:'finance-test-turn-001',sessionId:'finance-test-session-001',privateAdminConversation:true,marionAdminConversation:true,directMarionAdminInterface:true,adminVerified:true,sessionVerified:true,authenticatedOperator:true,serverSideAdminAuth:true,trustedServerAuth:true,scope:'private_admin'});
+const lock=require(path.join(runtime,'privateOperatorBoundaryLock.js'));
+function runVerified(){
+  const candidate=input();
+  return lock.withVerifiedGatewayTurn({verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:'owner',sessionId:candidate.sessionId},candidate.turnId,()=>bridge.handleMarionAdminConversation(candidate));
+}
 const original=finalizer.createMarionFinalEnvelope;
 test('canonical finalizer certifies a real current-turn finance candidate without a recovery wrapper',async()=>{
-  const r=await bridge.handleMarionAdminConversation(input());
+  const r=await runVerified();
   assert.equal(r.ok,true);assert.equal(r.marionFinal,true);assert.equal(r.finalEnvelope?.currentTurnBound,true);
   assert.equal(finalizer.validateReplyContract(r.finalEnvelope).ok,true);
 });
@@ -25,7 +30,7 @@ test('rejected canonical final remains non-emitting and exposes only bounded han
         adaptiveTrustVerification:{allowEmit:false}}};
   };
   try {
-    const r=await bridge.handleMarionAdminConversation(input());
+    const r=await runVerified();
     assert.equal(calls,1,'no hidden retry or second signer invocation');
     assert.equal(r.ok,false);assert.equal(r.final,false);assert.equal(r.marionFinal,false);assert.equal(r.canEmit,false);
     assert.equal(r.error,'MARION_FINAL_AUTHORITY_REQUIRED');
