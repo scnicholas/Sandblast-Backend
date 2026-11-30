@@ -6461,7 +6461,9 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
     // only be projected from its already-certified canonical reply.
     if(!result||typeof result!=="object"||Array.isArray(result))return result;
     const out=obj(result),fe=obj(out.finalEnvelope);
-    const prompt=promptOf(input)||promptOf(out),priv=privateTurn(input)||privateTurn(out);
+    // Prompt provenance must come from the request, never the signed output.
+    // The output message/text aliases contain the answer, not the user prompt.
+    const prompt=promptOf(input),priv=privateTurn(input)||privateTurn(out);
     // Preserve explicit upstream denial regardless of any answer-looking alias.
     if(out.ok===false||out.final===false||out.marionFinal===false||
        out.canEmit===false||out.requiresRetry===true||
@@ -6707,16 +6709,17 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
   }
   function sync(v,input){
     if(!v||typeof v!=="object")return v;
-    const x=O(v),p=O(x.payload),f=O(x.finalEnvelope),prompt=promptOf(input)||promptOf(x);
+    const x=O(v),p=O(x.payload),f=O(x.finalEnvelope);
     if(!claimsFinal(x))return x;
-    const reply=pick(x,prompt);
-    if(!reply)return reject(x,input);
-    const aliases={authoritativeReply:reply,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,displayReply:reply,visibleReply:reply,publicReply:reply,directReply:reply,finalReply:reply,spokenText:T(x.spokenText||reply),speechText:T(x.speechText||x.spokenText||reply)};
-    return {...x,...aliases,ok:x.ok!==false,final:true,marionFinal:true,handled:true,canEmit:x.canEmit!==false,awaitingMarion:false,requiresRetry:false,recoverySuggested:false,
-      payload:{...p,...aliases,final:true,marionFinal:true,handled:true,canEmit:p.canEmit!==false,awaitingMarion:false,requiresRetry:false},
-      finalEnvelope:{...f,...aliases,final:true,marionFinal:true,handled:true,canEmit:f.canEmit!==false,awaitingMarion:false,requiresRetry:false,recoverySuggested:false,currentTurnBound:true,semanticAuthority:"marion",replyAuthority:"marionFinalEnvelope"},
-      meta:{...O(x.meta),finalEnvelopeNonemptyAuthorityInvariantVersion:V,currentTurnBound:true,semanticAuthority:"marion",displayAuthority:"nyx",authoritativeReplyPresent:true,noUserFacingDiagnostics:true},
-      diagnostics:{...O(x.diagnostics),finalEnvelopeNonemptyAuthorityInvariantVersion:V,authoritativeReplyPresent:true,emptyFinalBlocked:true,noUserFacingDiagnostics:true}};
+    // A certified packet's answer aliases cannot serve as prompt evidence.
+    const prompt=input===v ? extractPromptForEnvelopeSelection(input) : promptOf(input);
+    const denied=[x,p,f].some(y=>y.ok===false||y.blocked===true||y.canEmit===false||y.requiresRetry===true||y.final===false||y.marionFinal===false);
+    if(denied)return x;
+    // This layer checks existing authority only; never select a new reply,
+    // clear recovery flags, or manufacture finality after canonical signing.
+    if(x.ok!==true||x.final!==true||x.marionFinal!==true||
+       !validateReplyContract(f).ok||bad(f.reply,prompt))return reject(x,input);
+    return x;
   }
   function wrap(fn){
     return function(){
