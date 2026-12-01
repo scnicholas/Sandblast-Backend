@@ -7,7 +7,7 @@
  * not cross this boundary.
  */
 
-const VERSION = 'marion.voiceInputEnvelope/1.1-bounded-metadata';
+const VERSION = 'marion.voiceInputEnvelope/1.2-bounded-metadata-compat';
 const SENSITIVE_KEY_RX = /token|secret|password|cookie|authorization|bearer|api[_-]?key|rawaudio|audio|blob|buffer|voiceprint|biometric/i;
 const META_KEYS = new Set(['provider', 'client', 'codec', 'contentType', 'language', 'source']);
 
@@ -81,6 +81,25 @@ function inferIntent(transcript, explicitIntent) {
   return 'conversation';
 }
 
+// Legacy names are pure data helpers, not authorization evidence. Preserve
+// inferIntent's current conversation label for downstream R2 consumers.
+function cleanTranscript(value) { return safeText(value, 4000); }
+function clampConfidence(value) { return finiteUnit(value); }
+function detectIntentHint(value) {
+  const text = cleanTranscript(value);
+  if (!text) return 'empty';
+  const intent = inferIntent(text, '');
+  return intent === 'conversation' ? 'inquiry' : intent;
+}
+function isVoiceInputEnvelope(value) {
+  // Shape check only; a serialized object can never authenticate a speaker.
+  return ownValue(value, 'voiceInputEnvelope') === true &&
+    ownValue(value, 'inputChannel') === 'voice' &&
+    ownValue(value, 'transcriptOnly') === true &&
+    ownValue(value, 'audioStored') === false &&
+    typeof ownValue(value, 'transcript') === 'string';
+}
+
 function createVoiceInputEnvelope(input, options) {
   const src = input && typeof input === 'object' ? input : { transcript: input };
   const opts = options && typeof options === 'object' ? options : {};
@@ -92,12 +111,17 @@ function createVoiceInputEnvelope(input, options) {
     ownValue(src, 'originalTranscript'), ownValue(src, 'rawTranscript'), transcript
   ), 4000);
   const rawMeta = sanitizeMetadata(ownValue(src, 'rawMeta') || ownValue(src, 'meta'));
+  // Fixed server-created compatibility field, never copied from input metadata.
+  rawMeta.audioStored = false;
   const confidence = finiteUnit(ownValue(src, 'confidence'));
   const speakerConfidence = finiteUnit(ownValue(src, 'speakerConfidence'));
 
   return {
     version: VERSION,
     voiceInputEnvelope: true,
+    ok: Boolean(transcript),
+    authorizationState: 'unchecked',
+    warnings: transcript ? [] : ['EMPTY_TRANSCRIPT'],
     inputChannel: 'voice',
     source: safeText(pickFirst(ownValue(src, 'source'), ownValue(opts, 'source'), 'voice'), 80),
     transcript,
@@ -106,7 +130,7 @@ function createVoiceInputEnvelope(input, options) {
     transcriptHashHint: transcript ? `${transcript.length}:${transcript.charCodeAt(0) || 0}:${transcript.charCodeAt(transcript.length - 1) || 0}` : '',
     locale: safeText(pickFirst(ownValue(src, 'locale'), ownValue(opts, 'locale'), 'en-CA'), 20),
     confidence,
-    userIntentHint: inferIntent(transcript, ''),
+    userIntentHint: transcript ? inferIntent(transcript, '') : 'empty',
     requestId: safeId(pickFirst(ownValue(src, 'requestId'), ownValue(opts, 'requestId')), 120),
     turnId: safeId(pickFirst(ownValue(src, 'turnId'), ownValue(opts, 'turnId')), 120),
     sessionId: safeId(pickFirst(ownValue(src, 'sessionId'), ownValue(src, 'sid'), ownValue(opts, 'sessionId')), 160),
@@ -138,4 +162,5 @@ function createVoiceInputEnvelope(input, options) {
   };
 }
 
-module.exports = { VERSION, createVoiceInputEnvelope, safeText, inferIntent, sanitizeMetadata };
+module.exports = { VERSION, createVoiceInputEnvelope, safeText, inferIntent, sanitizeMetadata,
+  cleanTranscript, clampConfidence, detectIntentHint, isVoiceInputEnvelope };
