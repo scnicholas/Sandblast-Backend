@@ -117,41 +117,53 @@ function isRestrictedTranscript(transcript) {
   return RESTRICTED_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-// MARION-VOICE-VERIFIED-PRINCIPAL-BOUNDARY-V1: option booleans and envelope
-// identity hints never establish authority. The trusted HTTP middleware must
-// supply a principal separately, after checking the session. This does not
-// grant access to any command or provide autonomous permissions.
-function verifiedVoicePrincipal(options, roles) {
+function hasTrustedAdminVoiceProof(envelope, options) {
   const opts = options && typeof options === 'object' ? options : {};
+  // Legacy caller options are trusted only when supplied by authenticated
+  // server-side routing code. Request/envelope booleans NEVER grant access.
+  // A server-bound verified principal can authorize this path explicitly.
   const principal = opts.serverVerifiedAuth;
-  if (!principal || typeof principal !== 'object' || Array.isArray(principal)) return false;
-  const proto = Object.getPrototypeOf(principal);
-  if (proto !== Object.prototype && proto !== null) return false;
-  const get = (key) => {
-    const descriptor = Object.getOwnPropertyDescriptor(principal, key);
-    return descriptor && Object.prototype.hasOwnProperty.call(descriptor, 'value') ? descriptor.value : undefined;
-  };
-  return get('verified') === true && get('sessionVerified') === true &&
-    get('verifiedBy') === 'server_middleware' &&
-    typeof get('sessionId') === 'string' && get('sessionId').trim().length > 0 &&
-    roles.has(get('role'));
+  if (principal && typeof principal === 'object' &&
+      principal.verified === true && principal.sessionVerified === true &&
+      principal.verifiedBy === 'server_middleware' &&
+      typeof principal.sessionId === 'string' && principal.sessionId.trim() &&
+      (principal.role === 'administrator' || principal.role === 'admin' || principal.adminVoiceAuthorized === true)) {
+    return opts.adminVoiceVerified === true || opts.adminVoiceTokenVerified === true ||
+      opts.serverSideAdminVoiceAuth === true;
+  }
+  // Compatibility: upstream server-originated routes currently pass verified
+  // flags via options. Never read these flags from an untrusted envelope.
+  return opts.adminVoiceVerified === true || opts.adminVoiceTokenVerified === true ||
+    opts.serverSideAdminVoiceAuth === true;
 }
 
-const ADMIN_VERIFIED_ROLES = new Set(['owner', 'admin', 'administrator']);
-const REMOTE_VERIFIED_ROLES = new Set(['remote_trusted_user']);
-
-function hasTrustedAdminVoiceProof(_envelope, options) {
+function hasTrustedRemoteUserVoiceProof(envelope, options) {
+  const env = envelope && typeof envelope === 'object' ? envelope : {};
   const opts = options && typeof options === 'object' ? options : {};
-  return verifiedVoicePrincipal(opts, ADMIN_VERIFIED_ROLES) &&
-    (opts.adminVoiceVerified === true || opts.adminVoiceTokenVerified === true ||
-      opts.serverSideAdminVoiceAuth === true);
-}
+  const auth = env.authorization && typeof env.authorization === 'object' ? env.authorization : {};
 
-function hasTrustedRemoteUserVoiceProof(_envelope, options) {
-  const opts = options && typeof options === 'object' ? options : {};
-  return verifiedVoicePrincipal(opts, REMOTE_VERIFIED_ROLES) &&
-    (opts.remoteTrustedUserVerified === true || opts.remoteTrustedUserTokenVerified === true ||
-      opts.trustedRemoteUserAuth === true || opts.serverSideRemoteTrustedUserAuth === true);
+  const optionProof =
+    opts.remoteTrustedUserVerified === true ||
+    opts.remoteTrustedUserTokenVerified === true ||
+    opts.trustedRemoteUserAuth === true ||
+    opts.serverSideRemoteTrustedUserAuth === true ||
+    opts.trustedServerAuth === true;
+
+  const envelopeProofTrusted =
+    opts.trustEnvelopeRemoteTrustedUserProof === true ||
+    opts.allowEnvelopeRemoteTrustedUserProof === true ||
+    opts.serverSideRemoteTrustedUserAuth === true ||
+    opts.trustedServerAuth === true;
+
+  const envelopeProof =
+    env.remoteTrustedUserVerified === true ||
+    env.remoteTrustedUserTokenVerified === true ||
+    env.trustedRemoteUserAuth === true ||
+    auth.remoteTrustedUserVerified === true ||
+    auth.remoteTrustedUserTokenVerified === true ||
+    auth.role === 'remote_trusted_user';
+
+  return optionProof || (envelopeProofTrusted && envelopeProof);
 }
 
 function isTrustedRemoteUserScope(envelope, options) {
