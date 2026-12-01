@@ -1,6 +1,6 @@
 'use strict';
 
-const VERSION = 'marion.voiceTranscriptNormalizer/1.6-layering-safety-cap';
+const VERSION = 'marion.voiceTranscriptNormalizer/1.7-addressed-status-filler-cap';
 const MAX_NORMALIZED_TRANSCRIPT = 1800;
 const MAX_INPUT_TRANSCRIPT = 4000;
 
@@ -71,6 +71,13 @@ function normalizePunctuation(text) {
   return out;
 }
 
+// Treat "like" as a filler only immediately after an explicit assistant
+// address and before a narrowly recognized read-only status request. Do not
+// strip lexical "like", approximate numbers, comparisons or command verbs.
+function stripAddressedStatusFiller(text) {
+  return text.replace(/^(\s*(?:vera|nyx|marion|lingosentinel|lingo sentinel)[,\s]+)like(?:\s*,\s*|\s+)(?=(?:give me (?:a |the )?(?:marion )?status(?: update)?|what is the status)\b)/i, '$1');
+}
+
 function stripFillerWords(text) {
   let out = safeTranscriptText(text);
 
@@ -78,7 +85,7 @@ function stripFillerWords(text) {
     out = out.replace(pattern, ' ');
   });
 
-  return out.replace(/\s+/g, ' ').trim();
+  return stripAddressedStatusFiller(out.trim()).replace(/\s+/g, ' ').trim();
 }
 
 function extractWakeWord(text) {
@@ -154,6 +161,7 @@ function normalizeVoiceTranscript(envelopeOrText, options) {
   const wakeWord = extractWakeWord(originalTranscript);
 
   let normalized = originalTranscript;
+  if (opts.removeFillers !== false) normalized = stripAddressedStatusFiller(normalized);
   normalized = removeWakeWord(normalized);
 
   if (opts.removeFillers !== false) {
@@ -164,7 +172,7 @@ function normalizeVoiceTranscript(envelopeOrText, options) {
   normalized = normalizePunctuation(normalized);
 
   if (normalized.length > MAX_NORMALIZED_TRANSCRIPT) {
-    normalized = normalized.slice(0, MAX_NORMALIZED_TRANSCRIPT).replace(/\s+\S*$/, '').trim();
+    normalized = normalized.slice(0, MAX_NORMALIZED_TRANSCRIPT - 1).replace(/\s+\S*$/, '').trim();
     if (normalized && !/[.!?]$/.test(normalized)) normalized += '.';
   }
 
