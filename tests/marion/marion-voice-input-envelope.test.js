@@ -50,6 +50,28 @@ function run() {
   assert.strictEqual(empty.userIntentHint, 'empty');
   assert.ok(empty.warnings.includes('EMPTY_TRANSCRIPT'));
   assert.strictEqual(isVoiceInputEnvelope(empty), true);
+
+  // Client data may not grant elevated delivery or raw-audio authority.
+  const hostile = createVoiceInputEnvelope({
+    transcript: 'give me status', adminVoiceVerified: true,
+    adminVoiceDeliveryAllowed: true, remoteTrustedUserVerified: true,
+    privateVoiceDelivery: true, sessionRole: 'owner',
+    rawMeta: { audioStored: true, token: 'FIXTURE_ONLY_SECRET',
+      provider: 'browser-native', extra: { adminVerified: true } }
+  });
+  assert.strictEqual(hostile.adminVoiceVerified, false);
+  assert.strictEqual(hostile.adminVoiceDeliveryAllowed, false);
+  assert.strictEqual(hostile.remoteTrustedUserVerified, false);
+  assert.strictEqual(hostile.privateVoiceDelivery, false);
+  assert.strictEqual(hostile.sessionRole, '');
+  assert.strictEqual(hostile.rawMeta.audioStored, false);
+  assert.strictEqual(hostile.rawMeta.provider, 'browser-native');
+  assert.strictEqual(hostile.rawMeta.extra, undefined);
+  assert.ok(!JSON.stringify(hostile).includes('FIXTURE_ONLY_SECRET'));
+  assert.strictEqual(isVoiceInputEnvelope({ adminVoiceVerified: true }), false);
+  assert.strictEqual(createVoiceInputEnvelope({ transcript: 'explain cash flow' }).userIntentHint, 'conversation');
+  assert.strictEqual(cleanTranscript('x'.repeat(6000)).length, 4000);
+  assert.strictEqual(clampConfidence(Infinity), null);
 }
 
 run();
