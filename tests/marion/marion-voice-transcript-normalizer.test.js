@@ -14,6 +14,14 @@ const {
 
 function run() {
   assert.strictEqual(stripFillerWords('uh Vera like give me status'), 'Vera give me status');
+  assert.strictEqual(stripFillerWords('I like cash flow forecasts'), 'I like cash flow forecasts');
+  assert.strictEqual(stripFillerWords('Costs like 500 dollars'), 'Costs like 500 dollars');
+  assert.strictEqual(stripFillerWords('Vera like delete the files'), 'Vera like delete the files');
+  assert.strictEqual(normalizeVoiceTranscript('Vera, like give me a Marion status update').normalizedTranscript, 'give me a Marion status update.');
+  assert.strictEqual(normalizeVoiceTranscript('Vera, like give me status', { removeFillers: false }).normalizedTranscript, 'like give me status.');
+  const unbroken = normalizeVoiceTranscript('x'.repeat(2000));
+  assert.ok(unbroken.normalizedTranscript.length <= 1800);
+  assert.strictEqual(unbroken.boundedTranscript, true);
   assert.strictEqual(collapseRepeatedWords('status status update update'), 'status update');
   assert.strictEqual(normalizePunctuation('give me status'), 'give me status.');
   assert.strictEqual(extractWakeWord('Vera, give me status'), 'vera');
