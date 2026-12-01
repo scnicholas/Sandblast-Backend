@@ -5,11 +5,9 @@
  * authority; speaker labels, registry rows, challenge proofs, and continuity
  * windows never grant a role or permission.
  */
-const VERSION = 'marion.voiceSpeakerIdentity/2.1-verified-principal-binding';
+const VERSION = 'marion.voiceSpeakerIdentity/2.0-phase4-fail-closed';
 const SPEAKER_CONFIDENCE = Object.freeze({ STRONG: 0.90, WEAK: 0.70 });
 const ROLE_BINDINGS = Object.freeze({ OWNER: 'owner', REMOTE_TRUSTED_USER: 'remote_trusted_user', BLOCKED: 'blocked' });
-// Never accept a fabricated identity evidence object in the exported trust check.
-const issuedTrustedIdentities = new WeakSet();
 
 const speakerRegistryMod = safeRequire('./MarionVoiceSpeakerRegistry');
 const challengeVerifierMod = safeRequire('./MarionVoiceChallengeVerifier');
@@ -57,16 +55,14 @@ function trustedContext(options) {
   const opts = isObject(options) ? options : {};
   const auth = own(opts, 'authorization');
   const nested = isObject(auth) ? auth : {};
-  const principal = own(opts, 'serverVerifiedAuth') || own(nested, 'serverVerifiedAuth');
-  const verified = isObject(principal) && own(principal, 'verified') === true &&
-    own(principal, 'sessionVerified') === true && own(principal, 'verifiedBy') === 'server_middleware';
-  const role = verified ? safeText(own(principal, 'role'), 80).toLowerCase() : 'blocked';
-  const sessionId = verified ? safeText(own(principal, 'sessionId'), 160) : '';
-  const sessionVerified = verified && !!sessionId;
-  const adminMarker = own(opts, 'adminVoiceVerified') === true || own(nested, 'adminVoiceVerified') === true;
-  const remoteMarker = own(opts, 'remoteTrustedUserVerified') === true || own(nested, 'remoteTrustedUserVerified') === true;
-  const adminVerified = sessionVerified && adminMarker && ['owner', 'admin', 'administrator'].includes(role);
-  const remoteTrustedUserVerified = sessionVerified && remoteMarker && ['remote_trusted_user', 'trusted_remote_user', 'remote_user'].includes(role);
+  const sources = [opts, nested];
+  const role = safeText(firstOwn(sources, ['role', 'sessionRole', 'adminRole']), 80).toLowerCase();
+  const sessionId = safeText(firstOwn(sources, ['sessionId', 'adminSessionId']), 160);
+  const sessionVerified = firstOwn(sources, ['sessionVerified']) === true && !!sessionId;
+  const adminMarker = ['adminVerified', 'adminVoiceVerified', 'adminVoiceTokenVerified', 'serverSideAdminVoiceAuth'].some(k => firstOwn(sources, [k]) === true);
+  const remoteMarker = ['remoteTrustedUserVerified', 'remoteTrustedUserTokenVerified', 'serverSideRemoteTrustedUserAuth'].some(k => firstOwn(sources, [k]) === true);
+  const adminVerified = adminMarker && ['owner', 'admin', 'administrator'].includes(role);
+  const remoteTrustedUserVerified = remoteMarker && ['remote_trusted_user', 'trusted_remote_user', 'remote_user'].includes(role);
   return { opts, auth: nested, role, sessionId, sessionVerified, adminVerified, remoteTrustedUserVerified };
 }
 
@@ -208,10 +204,10 @@ function resolveVoiceSpeakerIdentity(envelope, options) {
   const challengeBlocked = liveChallengeRequired && !liveChallengeVerified && !continuityWindowVerified;
   let roleBinding = adminVerified ? ROLE_BINDINGS.OWNER : (remoteTrustedUserVerified ? ROLE_BINDINGS.REMOTE_TRUSTED_USER : ROLE_BINDINGS.BLOCKED);
   if (challengeBlocked || speakerRegistryBlocked) roleBinding = ROLE_BINDINGS.BLOCKED;
-  const speakerHintTrusted = Boolean(rawSpeakerHint && roleBinding !== ROLE_BINDINGS.BLOCKED);
-  const speakerClaimTrusted = Boolean(claimedSpeaker && roleBinding !== ROLE_BINDINGS.BLOCKED);
+  const speakerHintTrusted = Boolean(rawSpeakerHint && (adminVerified || remoteTrustedUserVerified));
+  const speakerClaimTrusted = Boolean(claimedSpeaker && (adminVerified || remoteTrustedUserVerified));
   const reason = speakerRegistryBlocked ? 'SPEAKER_REGISTRY_BLOCKED' : challengeBlocked ? 'FRESH_CHALLENGE_OR_VALID_CONTINUITY_REQUIRED' : adminVerified ? 'SERVER_ADMIN_SESSION_BOUND_IDENTITY_EVIDENCE' : remoteTrustedUserVerified ? 'SERVER_REMOTE_SESSION_BOUND_IDENTITY_EVIDENCE' : 'SPEAKER_IDENTITY_UNTRUSTED';
-  const identity = {
+  return {
     version: VERSION, phase: 'phase4_fail_closed_voice_identity', speakerHint: rawSpeakerHint, claimedSpeaker,
     detectedSpeakerId, speakerConfidence, speakerConfidenceBand: band, voiceMatchStatus,
     voiceProfileEnrolled: speakerRegistry.matched === true, speakerRegistry,
@@ -229,8 +225,6 @@ function resolveVoiceSpeakerIdentity(envelope, options) {
     authorityStillRequiresRBAC: true, dangerousActionRequiresEscalation: true,
     rawAudioStored: false, audioStored: false, voiceStored: false, transcriptOnly: true, reason
   };
-  if (roleBinding !== ROLE_BINDINGS.BLOCKED) issuedTrustedIdentities.add(identity);
-  return identity;
 }
 
 function sanitizeEnvelope(value, depth = 0, seen = new WeakSet()) {
@@ -250,7 +244,7 @@ function sanitizeEnvelope(value, depth = 0, seen = new WeakSet()) {
   let descriptors;
   try { descriptors = Object.getOwnPropertyDescriptors(value); } catch (_) { return out; }
   for (const key of Object.keys(descriptors).slice(0, 80)) {
-    if (['__proto__','prototype','constructor'].includes(key) || /(?:raw.?audio|voiceprint|biometric|credential|password|cookie|api[_-]?key|secret|authorization|private.?key|session.?token|access.?token|refresh.?token)/i.test(key)) continue;
+    if (/^(?:rawaudio|audio|audioBlob|blob|buffer|voiceprint|biometric|authorization|token|secret|password|cookie|api[_-]?key)$/i.test(key) || /(?:raw.?audio|voiceprint|biometric|credential|password|cookie|api[_-]?key)/i.test(key)) continue;
     const d = descriptors[key];
     if (!d || !Object.prototype.hasOwnProperty.call(d, 'value')) continue;
     const x = sanitizeEnvelope(d.value, depth + 1, seen);
@@ -283,7 +277,7 @@ function applyVoiceSpeakerIdentityEnvelope(envelope, options) {
 }
 function isVoiceSpeakerIdentityTrusted(identity) {
   const item = isObject(identity) ? identity : {};
-  return issuedTrustedIdentities.has(item) && (item.adminVerified === true || item.remoteTrustedUserVerified === true) && item.sessionVerified === true && item.roleBinding !== ROLE_BINDINGS.BLOCKED && item.challengeBlocked !== true && item.speakerRegistryBlocked !== true;
+  return (item.adminVerified === true || item.remoteTrustedUserVerified === true) && item.sessionVerified === true && item.challengeBlocked !== true && item.speakerRegistryBlocked !== true;
 }
 
 module.exports = {
