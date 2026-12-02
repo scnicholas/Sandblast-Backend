@@ -1558,3 +1558,19 @@ function buildR18ABDomainProgressionMemory(text="",context={}){
 })();
 // R18AB_AI_CYBER_PROGRESSION_MEMORY_END
 
+
+// R2 Phase 5: route structured memory through the same lane precedence as its profile.
+const phase5PriorUpdateMemory = module.exports.updateProgressionMemory;
+module.exports.updateProgressionMemory = function phase5UpdateProgressionMemory(args = {}) {
+  const a = safeObj(args), prev = safeObj(a.previous), ctx = safeObj(a.context);
+  const text = typeof a.text === "string" ? a.text : "";
+  const merged = {...ctx, progressionRefinement: Object.keys(prev).length ? prev : ctx.progressionRefinement, priority9HLongFormContinuity: prev.priority9HLongFormContinuity || ctx.priority9HLongFormContinuity};
+  const lane = shape.phase5SelectContinuityLane(text, merged);
+  if (lane === "ordinary") return updateProgressionMemory(a);
+  if (lane === "9h") {
+    const state = buildPriority9HLongFormContinuityMemory(prev, text);
+    return {...prev, ...state, priority9HLongFormContinuity:state, longFormContinuityStress:state, priority9IPrecheck:state.priority9IAdaptiveSituationalPrecheck};
+  }
+  return phase5PriorUpdateMemory.apply(this, arguments);
+};
+module.exports.default = module.exports.updateProgressionMemory;
