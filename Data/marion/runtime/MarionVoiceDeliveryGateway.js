@@ -36,7 +36,7 @@ async function handleMarionVoiceDelivery(input = {}, deps = {}) {
     adminToken: input.adminToken,
     token: input.token,
     headers: input.headers || {}
-  }, { trustedServerAuth: proof });
+  }, { trustedServerAuth: proof, serverVerifiedAuth: deps.serverVerifiedAuth });
   // The older helper also accepts configured tokens; this lane requires the middleware principal.
   identity.authorized = proof && identity.authorized === true;
   identity.adminVoiceAllowed = identity.authorized;
