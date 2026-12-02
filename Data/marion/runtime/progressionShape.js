@@ -1563,3 +1563,28 @@ function buildR18ABProgressionProfile(text="",context={}){
 })();
 // R18AB_AI_CYBER_PROGRESSION_SHAPE_END
 
+
+// R2 Phase 5: explicit staged 9I must not preempt active 9H; typed ordinary carry wins over generic pressure wrappers.
+function phase5SelectContinuityLane(text, context = {}) {
+  if (typeof text !== "string") return "";
+  const c = safeObj(context), carry = extractProgressionCarry(c);
+  const firstPriority = text.match(/\bpriority\s*9([a-z])\b/i);
+  const staged9I = /\bpriority\s*9i\b/i.test(text) && /\b(?:staged|must not activate|not activate|until 9h)\b/i.test(text);
+  if (firstPriority && firstPriority[1].toLowerCase() === "h" && staged9I && priority9HIsActivationText(text)) return "9h";
+  // Do not reactivate a historical 9H carry over a currently active later lane.
+  const currentLane = firstText(c.activeLane, c.currentLane, c.lane, carry.lane, carry.activePhase);
+  if (/priority[ _-]*9[ij]/i.test(currentLane) || [c,carry].some(v => safeObj(v.priority9IAdaptiveSituationalReasoning).active === true || safeObj(v.priority9JProactiveOperationalGuidance).active === true)) return "";
+  const priorH = safeObj(c.priority9HLongFormContinuity || carry.priority9HLongFormContinuity || (carry.lane === "priority9h_long_form_continuity_stress" ? carry : null));
+  if (priorH.active === true && priorH.lane === "priority9h_long_form_continuity_stress" && safeObj(priorH.priority9IAdaptiveSituationalPrecheck).staged === true && priority9HIsShortFollowup(text)) return "9h";
+  if (carry.active === true && (carry.lane === "progression_shaping_refinement" || carry.activePhase === "progression_shaping_refinement") && /^\s*(?:next steps?|what now|what[’']?s next|continue|carry on|keep going|proceed|passed|failed)[.!?]*\s*$/i.test(text)) return "ordinary";
+  return "";
+}
+const phase5PriorBuildProfile = module.exports.buildProgressionProfile;
+module.exports.buildProgressionProfile = function phase5BuildProgressionProfile(text, context) {
+  const lane = phase5SelectContinuityLane(text, context);
+  if (lane === "9h") return buildPriority9HLongFormContinuityProfile(text, context);
+  if (lane === "ordinary") return buildProgressionProfile(text, context);
+  return phase5PriorBuildProfile.apply(this, arguments);
+};
+module.exports.default = module.exports.buildProgressionProfile;
+module.exports.phase5SelectContinuityLane = phase5SelectContinuityLane;
