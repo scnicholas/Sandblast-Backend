@@ -43,12 +43,20 @@ const wrong = challenge.checkChallenge({ speakerId: "phase6-owner", challengeId:
 assert.strictEqual(wrong.ok, false, "wrong challenge response must fail");
 assert.strictEqual(wrong.liveChallengeVerified, false, "wrong challenge response must not verify liveness");
 
-const verified = challenge.checkChallenge({ speakerId: "phase6-owner", challengeId: issued.challenge.challengeId, responseTranscript: issued.expectedResponse }, ownerContext);
+const unattested = challenge.checkChallenge({speakerId:'phase6-owner',challengeId:issued.challenge.challengeId,responseTranscript:issued.expectedResponse},ownerContext);
+assert.equal(unattested.ok,true);assert.equal(unattested.liveChallengeVerified,false);
+const captureContext={...ownerContext,speechCaptureAttestation:{verified:true,source:'trusted_voice_capture',sessionId:ownerContext.sessionId,speakerId:'phase6-owner',attestationId:'fixture-capture'}};
+assert.equal(challenge.verifyChallengeProof(unattested.challengeProof,captureContext).liveChallengeVerified,false);
+const fresh=challenge.issueChallenge({speakerId:'phase6-owner'},ownerContext);
+assert.equal(challenge.revokeChallenge({challengeId:fresh.challenge.challengeId},{...ownerContext,sessionId:'other-session'}).ok,false);
+const verified = challenge.checkChallenge({ speakerId: "phase6-owner", challengeId: fresh.challenge.challengeId, responseTranscript: fresh.expectedResponse }, captureContext);
 assert.strictEqual(verified.ok, true, "correct challenge response should verify liveness");
 assert.strictEqual(verified.liveChallengeVerified, true, "correct challenge response should be live verified");
 assert.strictEqual(verified.challengeIsAuthority, false, "verified challenge still must not be authority");
 assert.strictEqual(verified.authorityStillRequiresRBAC, true, "verified challenge must remain RBAC-bound");
 
+assert.equal(challenge.verifyChallengeProof(verified.challengeProof,captureContext).liveChallengeVerified,true);
+assert.equal(challenge.verifyChallengeProof(verified.challengeProof,{...captureContext,speechCaptureAttestation:{...captureContext.speechCaptureAttestation,attestationId:"different"}}).liveChallengeVerified,false);
 const replay = challenge.checkChallenge({ speakerId: "phase6-owner", challengeId: issued.challenge.challengeId, responseTranscript: issued.expectedResponse }, ownerContext);
 assert.strictEqual(replay.ok, false, "replayed challenge must be blocked");
 assert.strictEqual(replay.liveChallengeVerified, false, "replayed challenge must not verify liveness");
