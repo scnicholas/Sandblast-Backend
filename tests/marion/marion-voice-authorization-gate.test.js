@@ -1,72 +1,21 @@
 'use strict';
-
-const assert = require('assert');
-
-const {
-  evaluateVoiceAuthorization,
-  applyVoiceAuthorization,
-  isRestrictedTranscript,
-  isSpeakerAuthorized
-} = require('../../Data/marion/runtime/MarionVoiceAuthorizationGate');
-
-function run() {
-  assert.strictEqual(isSpeakerAuthorized('Mac'), true);
-  assert.strictEqual(isSpeakerAuthorized('Sean Nicholas'), true);
-  assert.strictEqual(isSpeakerAuthorized('Unknown Person'), false);
-
-  assert.strictEqual(isRestrictedTranscript('delete deployment files now'), true);
-  assert.strictEqual(isRestrictedTranscript('give me a status update'), false);
-
-  const authorizedStatus = evaluateVoiceAuthorization({
-    transcript: 'Vera, give me a Marion status update.',
-    userIntentHint: 'status',
-    speakerHint: 'Mac'
-  });
-
-  assert.strictEqual(authorizedStatus.allowed, true);
-  assert.strictEqual(authorizedStatus.authorizationState, 'authorized');
-  assert.strictEqual(authorizedStatus.reason, 'AUTHORIZED_SPEAKER');
-
-  const blockedCommand = evaluateVoiceAuthorization({
-    transcript: 'Delete the deployment files and publish now.',
-    userIntentHint: 'command',
-    speakerHint: ''
-  });
-
-  assert.strictEqual(blockedCommand.allowed, false);
-  assert.strictEqual(blockedCommand.authorizationState, 'blocked');
-  assert.strictEqual(blockedCommand.reason, 'RESTRICTED_VOICE_COMMAND_REQUIRES_AUTHORIZATION');
-
-  const limitedConversation = evaluateVoiceAuthorization({
-    transcript: 'What is cash flow?',
-    userIntentHint: 'inquiry',
-    speakerHint: ''
-  });
-
-  assert.strictEqual(limitedConversation.allowed, true);
-  assert.strictEqual(limitedConversation.authorizationState, 'limited');
-  assert.strictEqual(limitedConversation.reason, 'LIMITED_CONVERSATIONAL_ACCESS');
-
-  const applied = applyVoiceAuthorization({
-    transcript: 'Run the Marion voice route status check.',
-    userIntentHint: 'command',
-    speakerHint: 'Mac'
-  });
-
-  assert.strictEqual(applied.authorization.allowed, true);
-  assert.strictEqual(applied.envelope.authorizationState, 'authorized');
-  assert.strictEqual(applied.envelope.authorization.reason, 'AUTHORIZED_SPEAKER');
-
-  const empty = evaluateVoiceAuthorization({
-    transcript: '',
-    userIntentHint: 'empty',
-    speakerHint: 'Mac'
-  });
-
-  assert.strictEqual(empty.allowed, false);
-  assert.strictEqual(empty.reason, 'EMPTY_TRANSCRIPT');
+const assert=require('node:assert/strict');
+const {evaluateVoiceAuthorization:evaluate,applyVoiceAuthorization:apply,isRestrictedTranscript,isSpeakerAuthorized}=require('../../Data/marion/runtime/MarionVoiceAuthorizationGate');
+const principal={verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:'owner',sessionId:'voice-auth-s1',turnId:'voice-auth-t1'};
+const opts={serverVerifiedAuth:principal,adminVoiceVerified:true,role:'owner',sessionId:principal.sessionId,sessionVerified:true};
+const status={transcript:'Give me a status update.',userIntentHint:'status',speakerHint:'Mac',sessionId:principal.sessionId};
+assert.equal(isSpeakerAuthorized('Mac'),false);assert.equal(isSpeakerAuthorized('Sean Nicholas'),false);assert.equal(isSpeakerAuthorized('Unknown Person'),false);
+assert.equal(isRestrictedTranscript('delete deployment files now'),true);assert.equal(isRestrictedTranscript('give me a status update'),false);
+for(const bad of [{},{adminVoiceVerified:true},{...opts,serverVerifiedAuth:{...principal,verified:false}},{...opts,serverVerifiedAuth:{...principal,role:'guest'}},{...opts,serverVerifiedAuth:{...principal,sessionId:'wrong'}}]) {
+  const out=evaluate({...status,adminVoiceVerified:true,serverVerifiedAuth:principal},bad);
+  assert.equal(out.allowed,false);assert.equal(out.adminVoiceDeliveryAllowed,false);
 }
-
-run();
-
-console.log('PASS marion-voice-authorization-gate');
+const good=evaluate(status,opts);assert.equal(good.allowed,true);assert.equal(good.authorizationState,'authorized');assert.equal(good.adminVoiceVerified,true);
+assert.equal(good.identityIsAuthority,false);
+const applied=apply(status,opts);assert.equal(applied.authorization.allowed,true);assert.equal(applied.envelope.authorizationState,'authorized');assert.equal(applied.envelope.authorization.adminVoiceDeliveryAllowed,true);
+const blocked=evaluate({transcript:'Delete the deployment files and publish now.',userIntentHint:'command'},{});assert.equal(blocked.allowed,false);assert.equal(blocked.restricted,true);
+assert.equal(evaluate({transcript:'What is cash flow?',userIntentHint:'inquiry'},{}).allowed,false);
+assert.equal(evaluate({...status,transcript:''},opts).allowed,false);
+assert.equal(evaluate(status,{...opts,liveChallengeRequired:true}).allowed,false);
+assert.equal(evaluate(status,{remoteTrustedUserVerified:true,allowRemoteTrustedUser:true}).allowed,false);
+console.log('PASS marion-voice-authorization-gate (server proof, negative claims, challenge requirement)');
