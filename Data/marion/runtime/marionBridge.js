@@ -359,7 +359,7 @@ function jsonSafe(value, depth = 0, seen = new WeakSet()) {
         try { length = Math.min(value.length >>> 0, 80); } catch (_) {}
         for (let i = 0; i < length; i += 1) {
           let item;
-          try { item = value[i]; } catch (_) { item = "[unreadable]"; }
+          try { const d = Object.getOwnPropertyDescriptor(value, String(i)); if (!d || !Object.prototype.hasOwnProperty.call(d, "value")) continue; item = d.value; } catch (_) { item = "[unreadable]"; }
           const safeItem = jsonSafe(item, depth + 1, seen);
           if (safeItem !== undefined) out.push(safeItem);
         }
@@ -374,7 +374,7 @@ function jsonSafe(value, depth = 0, seen = new WeakSet()) {
           continue;
         }
         let raw;
-        try { raw = value[key]; } catch (_) { raw = "[unreadable]"; }
+        try { const d = Object.getOwnPropertyDescriptor(value, key); if (!d || !Object.prototype.hasOwnProperty.call(d, "value")) continue; raw = d.value; } catch (_) { raw = "[unreadable]"; }
         const item = jsonSafe(raw, depth + 1, seen);
         if (item !== undefined) out[key] = item;
       }
