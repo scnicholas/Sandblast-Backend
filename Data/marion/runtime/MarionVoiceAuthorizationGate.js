@@ -117,53 +117,26 @@ function isRestrictedTranscript(transcript) {
   return RESTRICTED_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-function hasTrustedAdminVoiceProof(envelope, options) {
-  const opts = options && typeof options === 'object' ? options : {};
-  // Legacy caller options are trusted only when supplied by authenticated
-  // server-side routing code. Request/envelope booleans NEVER grant access.
-  // A server-bound verified principal can authorize this path explicitly.
-  const principal = opts.serverVerifiedAuth;
-  if (principal && typeof principal === 'object' &&
-      principal.verified === true && principal.sessionVerified === true &&
-      principal.verifiedBy === 'server_middleware' &&
-      typeof principal.sessionId === 'string' && principal.sessionId.trim() &&
-      (principal.role === 'administrator' || principal.role === 'admin' || principal.adminVoiceAuthorized === true)) {
-    return opts.adminVoiceVerified === true || opts.adminVoiceTokenVerified === true ||
-      opts.serverSideAdminVoiceAuth === true;
-  }
-  // Compatibility: upstream server-originated routes currently pass verified
-  // flags via options. Never read these flags from an untrusted envelope.
-  return opts.adminVoiceVerified === true || opts.adminVoiceTokenVerified === true ||
-    opts.serverSideAdminVoiceAuth === true;
+// Only the server caller may supply the middleware principal. Never promote body flags.
+function verifiedVoicePrincipal(envelope, options, roles) {
+  const opts=options||{}, p=opts.serverVerifiedAuth;
+  if(!p||typeof p!=='object'||Array.isArray(p)||![Object.prototype,null].includes(Object.getPrototypeOf(p)))return false;
+  const own=(o,k)=>o && Object.getOwnPropertyDescriptor(o,k)?.value;
+  const session=own(p,'sessionId');
+  return own(p,'verified')===true && own(p,'sessionVerified')===true &&
+    own(p,'verifiedBy')==='server_middleware' && roles.includes(own(p,'role')) &&
+    typeof session==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(session) &&
+    (!envelope?.sessionId || envelope.sessionId===session);
 }
-
+function hasTrustedAdminVoiceProof(envelope, options) {
+  const opts=options||{};
+  return verifiedVoicePrincipal(envelope,opts,['owner','admin','administrator']) &&
+    (opts.adminVoiceVerified===true || opts.adminVoiceTokenVerified===true || opts.serverSideAdminVoiceAuth===true);
+}
 function hasTrustedRemoteUserVoiceProof(envelope, options) {
-  const env = envelope && typeof envelope === 'object' ? envelope : {};
-  const opts = options && typeof options === 'object' ? options : {};
-  const auth = env.authorization && typeof env.authorization === 'object' ? env.authorization : {};
-
-  const optionProof =
-    opts.remoteTrustedUserVerified === true ||
-    opts.remoteTrustedUserTokenVerified === true ||
-    opts.trustedRemoteUserAuth === true ||
-    opts.serverSideRemoteTrustedUserAuth === true ||
-    opts.trustedServerAuth === true;
-
-  const envelopeProofTrusted =
-    opts.trustEnvelopeRemoteTrustedUserProof === true ||
-    opts.allowEnvelopeRemoteTrustedUserProof === true ||
-    opts.serverSideRemoteTrustedUserAuth === true ||
-    opts.trustedServerAuth === true;
-
-  const envelopeProof =
-    env.remoteTrustedUserVerified === true ||
-    env.remoteTrustedUserTokenVerified === true ||
-    env.trustedRemoteUserAuth === true ||
-    auth.remoteTrustedUserVerified === true ||
-    auth.remoteTrustedUserTokenVerified === true ||
-    auth.role === 'remote_trusted_user';
-
-  return optionProof || (envelopeProofTrusted && envelopeProof);
+  const opts=options||{};
+  return verifiedVoicePrincipal(envelope,opts,['remote_trusted_user']) &&
+    (opts.remoteTrustedUserVerified===true || opts.remoteTrustedUserTokenVerified===true || opts.trustedRemoteUserAuth===true || opts.serverSideRemoteTrustedUserAuth===true);
 }
 
 function isTrustedRemoteUserScope(envelope, options) {
@@ -285,7 +258,7 @@ function evaluateVoiceAuthorization(envelope, options) {
   const speakerAuthorized = isSpeakerAuthorized(speakerHint, Object.assign({}, opts, {
     trustSpeakerHint: opts.trustSpeakerHint === true && adminVoiceVerified
   }));
-  const challengeBlocked = speakerIdentity && speakerIdentity.challengeBlocked === true;
+  const challengeBlocked = speakerIdentity && (speakerIdentity.challengeBlocked === true || speakerIdentity.speakerRegistryBlocked === true);
   const challengeRequired = speakerIdentity && speakerIdentity.liveChallengeRequired === true;
   const challengeVerified = speakerIdentity && speakerIdentity.liveChallengeVerified === true;
   const challengeStatus = normalizeName(speakerIdentity && speakerIdentity.challengeStatus);
@@ -606,8 +579,8 @@ module.exports = {
   const V="nyx.marion.phase3d.voiceAuthorizationParityWrapper/1.0";let lock=null;try{lock=require("./voiceTextParityIdentityDriftHardlock.js");}catch(_){lock=null;}
   if(!lock||!lock.projectAuthorizationResult||typeof module==="undefined"||!module.exports)return;
   function wrap(fn,name){if(typeof fn!=="function"||fn.__phase3dVoiceAuthParity)return fn;const w=function(){const args=arguments;const r=fn.apply(this,args);const project=v=>lock.projectAuthorizationResult(v,{body:args[0],options:args[1],inputChannel:"voice",voice:true});return r&&typeof r.then==="function"?r.then(project):project(r);};w.__phase3dVoiceAuthParity=true;return w;}
-  module.exports.evaluateVoiceAuthorization=wrap(module.exports.evaluateVoiceAuthorization,"evaluateVoiceAuthorization");
-  module.exports.applyVoiceAuthorization=wrap(module.exports.applyVoiceAuthorization,"applyVoiceAuthorization");
+  // Internal gate contracts are not public reply packets. Gateway owns final projection.
+  // Do not project the nested envelope/authorization pair as a user response.
   module.exports.PHASE3D_VOICE_AUTHORIZATION_PARITY_HARDLOCK_VERSION=V;
 }catch(_){}})();
 /* PHASE3D_VOICE_AUTHORIZATION_PARITY_HARDLOCK_END */
