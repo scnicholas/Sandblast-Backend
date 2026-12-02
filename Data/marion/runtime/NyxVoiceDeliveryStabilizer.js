@@ -81,8 +81,7 @@ function directReplyText(value) {
     value.spokenText
   ];
   for (const candidate of candidates) {
-    if (typeof candidate !== 'string' && !candidate) continue;
-    if (candidate && typeof candidate === 'object') continue;
+    if (typeof candidate !== 'string') continue;
     const text = safeText(candidate);
     if (text && !isUnsafeVisibleReply(text)) return text;
   }
