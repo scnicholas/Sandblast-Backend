@@ -12,7 +12,7 @@
 
 const crypto = require('crypto');
 
-const VERSION = 'nyx.voiceDeliveryStabilizer/1.4-admin-private-voice-receive';
+const VERSION = 'nyx.voiceDeliveryStabilizer/1.5-bound-final-only';
 const FINAL_ENVELOPE_CONTRACT = 'nyx.marion.final/1.0';
 const FINAL_SIGNATURE = 'MARION_FINAL_AUTHORITY';
 const DEFAULT_DUPLICATE_WINDOW_MS = 4500;
@@ -219,14 +219,21 @@ function collectFinalReplyCandidates(value, out, depth, seen, finalContext) {
   }
 }
 
+// Authority is granted only inside the server-owned request scope. The
+// Gateway's canonical inspection validates the reply and its final contract.
 function extractFinalApprovedReply(response) {
-  const candidates = [];
-  collectFinalReplyCandidates(response, candidates, 0, new WeakSet(), false);
-  for (const candidate of candidates) {
-    const reply = safeText(candidate.reply);
-    if (reply) return { reply, source: candidate.source || 'marion_final' };
-  }
-  return { reply: '', source: '' };
+  try {
+    const gateway = require('./MarionVoiceGateway.js');
+    const lock = require('./privateOperatorBoundaryLock.js');
+    const proof = gateway.inspectMarionFinalCertification(response);
+    if (!proof.ok || proof.contract !== 'canonical' ||
+        !lock.isVerifiedOperatorContext({}) || !lock.matchesBoundPacket(response, {})) {
+      return { reply: '', source: '' };
+    }
+    const reply = response.finalEnvelope.reply;
+    if (typeof reply !== 'string' || !reply.trim() || isUnsafeVisibleReply(reply)) return { reply: '', source: '' };
+    return { reply, source: 'marion_final_envelope' };
+  } catch (_) { return { reply: '', source: '' }; }
 }
 
 function isInputEchoReply(reply, envelope, response) {
@@ -253,26 +260,25 @@ function isInputEchoReply(reply, envelope, response) {
   return echoes.some((echo) => candidate === echo || (candidate.length >= 12 && echo.length >= 12 && (candidate.includes(echo) || echo.includes(candidate))));
 }
 
-function cacheKey(envelope, response) {
-  const env = safeObj(envelope);
-  const res = safeObj(response);
-  return safeText(env.sessionId || res.sessionId || env.requestId || res.requestId || 'public');
+function cacheKey(envelope) {
+  return JSON.stringify([envelope.sessionId, envelope.turnId]);
 }
 
 function pruneCache(ts) {
-  if (sessionVoiceState.size <= MAX_SESSION_CACHE) return;
   for (const [key, state] of sessionVoiceState.entries()) {
-    if (!state || ts - Number(state.at || 0) > DEFAULT_DUPLICATE_WINDOW_MS * 4) sessionVoiceState.delete(key);
-    if (sessionVoiceState.size <= MAX_SESSION_CACHE) break;
+    if (!state || ts - Number(state.at || 0) > 30000) sessionVoiceState.delete(key);
   }
+  while (sessionVoiceState.size >= MAX_SESSION_CACHE) sessionVoiceState.delete(sessionVoiceState.keys().next().value);
 }
 
 function duplicateState(key, replyHash, windowMs) {
   const ts = nowMs();
-  pruneCache(ts);
   const previous = sessionVoiceState.get(key);
-  const duplicate = !!(previous && previous.hash === replyHash && ts - Number(previous.at || 0) <= windowMs);
-  sessionVoiceState.set(key, { hash: replyHash, at: ts });
+  const duplicate = !!(previous && ts - Number(previous.at || 0) <= windowMs);
+  if (!duplicate) {
+    pruneCache(ts);
+    sessionVoiceState.set(key, { hash: replyHash, at: ts });
+  }
   return {
     duplicate,
     lastVoiceHash: previous && previous.hash ? previous.hash : '',
@@ -282,51 +288,45 @@ function duplicateState(key, replyHash, windowMs) {
 }
 
 function adminAllowed(envelope, policy) {
-  const env = safeObj(envelope);
-  const pol = safeObj(policy);
-  return pol.adminVoiceDeliveryAllowed === true ||
-    pol.adminVoiceRuntimeApproval === true ||
-    pol.privateVoiceDelivery === true ||
-    env.adminVoiceDeliveryAllowed === true ||
-    env.adminVoiceRuntimeApproval === true ||
-    env.privateVoiceDelivery === true ||
-    env.deliveryChannel === 'marion_admin_private_voice' ||
-    (env.authorizationState === 'authorized' && env.adminVoiceVerified === true);
+  const env = safeObj(envelope), pol = safeObj(policy);
+  try {
+    const lock = require('./privateOperatorBoundaryLock.js');
+    return typeof env.sessionId === 'string' && !!env.sessionId &&
+      typeof env.turnId === 'string' && !!env.turnId &&
+      lock.isVerifiedOperatorContext({sessionId:env.sessionId,turnId:env.turnId}) &&
+      env.authorizationState === 'authorized' && env.adminVoiceVerified === true &&
+      env.adminVoiceDeliveryAllowed === true && pol.adminVoiceDeliveryAllowed === true;
+  } catch (_) { return false; }
 }
 
 function stabilizeNyxVoiceDeliveryUnsafe(input) {
-  const src = safeObj(input);
-  const response = safeObj(src.response);
-  const envelope = safeObj(src.voiceEnvelope);
-  const policy = safeObj(src.outputPolicy);
-  const candidateReply = safeText(src.candidateReply);
-  const extractedFinalCandidate = extractFinalApprovedReply(response);
-  const protectedCandidate = candidateReplyAsProtectedFinal(src, envelope, policy, candidateReply);
-  const extractedFinalEchoSuppressed = extractedFinalCandidate.reply ? (isInputEchoReply(extractedFinalCandidate.reply, envelope, response) && !isSafeProtectedVoiceStatusReply(extractedFinalCandidate.reply)) : false;
-  const finalCandidate = extractedFinalCandidate.reply && !(extractedFinalEchoSuppressed && protectedCandidate.reply)
-    ? extractedFinalCandidate
-    : protectedCandidate;
-  const finalReply = finalCandidate.reply;
-  const referenceRecoveryReply = deterministicReferenceRecoveryReply(extractPromptForReferenceRecovery(src));
-  const displayReply = !isUnsafeVisibleReply(finalReply) ? safeText(finalReply) : (!isUnsafeVisibleReply(candidateReply) ? safeText(candidateReply) : referenceRecoveryReply);
+  const src = safeObj(input), response = safeObj(src.response), envelope = safeObj(src.voiceEnvelope), policy = safeObj(src.outputPolicy);
   const allowAdmin = adminAllowed(envelope, policy);
-  const candidateProtectedFinal = finalCandidate.source === 'gateway_protected_voice_status' || finalCandidate.source === 'generated_protected_voice_status';
-  const policyReason = safeText(policy.reason);
-  const speakPolicyAllowed = policy.speakAllowed === true || policy.voiceMode === 'full' || (candidateProtectedFinal && (!policyReason || policyReason === 'EMPTY_RESPONSE' || policyReason === 'SPEAKABLE_RESPONSE'));
+  const finalCandidate = allowAdmin ? extractFinalApprovedReply(response) : {reply:'',source:''};
+  const finalReply = finalCandidate.reply;
+  const extractedFinalEchoSuppressed = !!finalReply && isInputEchoReply(finalReply, envelope, response);
+  const echoSuppressed = extractedFinalEchoSuppressed || src.upstreamEchoSuppressed === true;
   const finalApproved = Boolean(finalReply);
-  const echoSuppressed = finalReply ? (isInputEchoReply(finalReply, envelope, response) && !isSafeProtectedVoiceStatusReply(finalReply)) : false;
+  // Never promote a candidate, status fallback, or a stale mode into speech.
+  const candidateProtectedFinal = false;
+  const policyReason = safeText(policy.reason);
+  const independentPolicy = require('./MarionVoiceOutputPolicy.js').evaluateVoiceOutputPolicy(response, {
+    adminVoiceVerified: allowAdmin, adminVoiceDeliveryAllowed: allowAdmin,
+    brief: policy.voiceMode === 'brief'
+  });
+  const speakPolicyAllowed = policy.speakAllowed === true && (policy.voiceMode === 'full' || policy.voiceMode === 'brief') &&
+    policy.spokenText === finalReply && independentPolicy.speakAllowed === true && independentPolicy.spokenText === finalReply;
+  const displayReply = finalApproved && !echoSuppressed ? finalReply : '';
   const currentVoiceHash = hashText(finalReply);
   const windowMs = Math.max(500, Math.min(30000, Number(src.duplicateWindowMs || DEFAULT_DUPLICATE_WINDOW_MS) || DEFAULT_DUPLICATE_WINDOW_MS));
-  const duplicate = currentVoiceHash ? duplicateState(cacheKey(envelope, response), currentVoiceHash, windowMs) : { duplicate: false, lastVoiceHash: '', currentVoiceHash: '', duplicateWindowMs: windowMs };
+  const eligible = allowAdmin && speakPolicyAllowed && finalApproved && !echoSuppressed;
+  const duplicate = eligible ? duplicateState(cacheKey(envelope), currentVoiceHash, windowMs) : {duplicate:false,lastVoiceHash:'',currentVoiceHash:'',duplicateWindowMs:windowMs};
   const duplicateSuppressed = duplicate.duplicate === true;
   const privateAdminReceive = allowAdmin && (
-    envelope.privateVoiceDelivery === true ||
-    envelope.adminVoiceRuntimeApproval === true ||
-    envelope.deliveryChannel === 'marion_admin_private_voice' ||
-    policy.privateVoiceDelivery === true ||
-    policy.adminVoiceRuntimeApproval === true
-  );
-  const speakAllowed = allowAdmin && speakPolicyAllowed && finalApproved && !echoSuppressed && (!duplicateSuppressed || privateAdminReceive);
+    envelope.privateVoiceDelivery === true || envelope.adminVoiceRuntimeApproval === true ||
+    envelope.deliveryChannel === 'marion_admin_private_voice' || policy.privateVoiceDelivery === true || policy.adminVoiceRuntimeApproval === true);
+  const speakAllowed = eligible && !duplicateSuppressed;
+
   let reason = '';
 
   if (!allowAdmin) reason = 'ADMIN_ONLY_VOICE_DELIVERY_REQUIRED';
@@ -420,55 +420,12 @@ function fallbackReplyFromVoiceInput(input = {}) {
 }
 
 function stabilizeNyxVoiceDelivery(input) {
-  try {
-    const result = stabilizeNyxVoiceDeliveryUnsafe(input);
-    const visible = safeText(result && (result.displayReply || result.finalReply || result.reply || result.text));
-    if (!visible || isUnsafeVisibleReply(visible)) {
-      const fallback = fallbackReplyFromVoiceInput(input);
-      if (fallback) {
-        return {
-          ...safeObj(result),
-          version: VERSION,
-          displayReply: fallback,
-          finalReply: fallback,
-          spokenText: '',
-          speakAllowed: false,
-          voiceMode: 'silent',
-          reason: 'REFERENCEERROR_VISIBLE_REPLY_RECOVERED',
-          finalApproved: true,
-          textFallbackAvailable: true,
-          finalReplySource: 'referenceerror_recovery',
-          noRawAudioStored: true,
-          transcriptOnly: true,
-          audioStored: false
-        };
-      }
-    }
-    return result;
-  } catch (err) {
-    const fallback = fallbackReplyFromVoiceInput(input) || "Marion received the request, but the protected delivery layer recovered before exposing diagnostics.";
-    return {
-      version: VERSION,
-      displayReply: fallback,
-      finalReply: fallback,
-      spokenText: '',
-      speakAllowed: false,
-      voiceMode: 'silent',
-      reason: 'REFERENCEERROR_DELIVERY_RECOVERED',
-      finalEnvelopeOnly: true,
-      finalApproved: true,
-      finalReplySource: 'referenceerror_recovery',
-      echoSuppressed: false,
-      duplicateSuppressed: false,
-      adminVoiceDeliveryAllowed: false,
-      replyHash: hashText(fallback),
-      noRawAudioStored: true,
-      transcriptOnly: true,
-      audioStored: false,
-      textFallbackAvailable: true,
-      speechSyncEligible: false,
-      recoveredReferenceError: true
-    };
+  try { return stabilizeNyxVoiceDeliveryUnsafe(input); }
+  catch (_) {
+    return { version: VERSION, displayReply: '', finalReply: '', spokenText: '', speakAllowed: false,
+      voiceMode: 'silent', reason: 'VOICE_DELIVERY_FAILED_CLOSED', finalEnvelopeOnly: true,
+      finalApproved: false, adminVoiceDeliveryAllowed: false, textFallbackAvailable: false,
+      noRawAudioStored: true, transcriptOnly: true, audioStored: false, speechSyncEligible: false };
   }
 }
 
