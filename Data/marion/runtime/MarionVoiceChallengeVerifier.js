@@ -103,6 +103,7 @@ function checkChallenge(input,context) {
   const proof=signedProof(entry); entry.proofHash=sha256(proof); entry.proofExpiresAtMs=Math.min(entry.expiresAtMs,now()+PROOF_TTL_MS);
   store.set(entry.challengeId,entry);
   const capture=trustedCaptureAttestation(context,entry);
+  entry.captureAttestationId=capture?safeText(own(own(context,'speechCaptureAttestation'),'attestationId'),160):'';
   return {ok:true,statusCode:200,stage:capture?'voice_challenge_verified':'voice_challenge_response_verified',challenge:publicChallenge(entry,false),
     speakerId:speaker,challengeResponseVerified:true,liveChallengeVerified:capture,requiresSpeechCaptureAttestation:!capture,
     challengeStatus:capture?'verified':'response_verified_unattested',challengeProof:proof,challengePreventsReplay:true,
@@ -126,7 +127,7 @@ function verifyChallengeProof(proof,context,expected={}) {
   if(!entry||entry.state!==STATES.VERIFIED||entry.proofHash!==sha256(proof)||entry.proofExpiresAtMs<=t||!Number.isFinite(exp)||exp<=t||exp>entry.expiresAtMs||
     sid!==sessionId(context)||sid!==entry.sessionId||speaker!==entry.speakerId||
     (own(expected,'speakerId')&&normalizeSpeakerId(own(expected,'speakerId'))!==speaker)) return {ok:false,challengeResponseVerified:false,liveChallengeVerified:false,status:'expired_replayed_or_mismatched'};
-  const capture=trustedCaptureAttestation(context,entry);
+  const capture=!!entry.captureAttestationId && trustedCaptureAttestation(context,entry) && safeText(own(own(context,'speechCaptureAttestation'),'attestationId'),160)===entry.captureAttestationId;
   // A proof remains queryable for status checks, but may authorize a continuity
   // window only once. Consume only after an attested server-side check.
   if (own(expected,'consume')===true) {
@@ -154,6 +155,7 @@ function evaluateChallengeEvidence(input,context) {
 function revokeChallenge(input,context) {
   sweep(); if(!isOwnerContext(context)) return {ok:false,statusCode:403,stage:'voice_challenge_revoke_owner_session_required',reason:'verified_owner_session_required',health:health()};
   const id=challengeIdFrom(input), entry=store.get(id); if(!entry) return {ok:false,statusCode:404,stage:'voice_challenge_not_found',reason:'challenge_not_found_or_expired',health:health()};
+  if(entry.sessionId!==sessionId(context)) return {ok:false,statusCode:403,stage:'voice_challenge_session_mismatch',reason:'challenge_session_binding_mismatch',liveChallengeVerified:false,health:health()};
   store.delete(id); return {ok:true,statusCode:200,stage:'voice_challenge_revoked',liveChallengeVerified:false,challengePreventsReplay:true,health:health()};
 }
 function clearChallengesForTests() { store.clear(); return health(); }
