@@ -6,12 +6,13 @@ const registry = require('../../Data/marion/runtime/MarionVoiceSpeakerRegistry.j
 registry.clearRegistryForTests();
 
 const remoteContext = { role: 'remote_trusted_user', adminVerified: false };
-const ownerContext = { role: 'owner', adminVerified: true, sessionVerified: true };
+const ownerContext = { role: 'owner', adminVerified: true, sessionVerified: true, sessionId: 'phase3-owner-registry' };
 
 const denied = registry.requestEnrollment({ displayName: 'Remote Guest', roleBinding: 'remote_trusted_user' }, remoteContext);
 assert.strictEqual(denied.ok, false, 'remote trusted user must not self-enroll speakers');
 assert.strictEqual(denied.statusCode, 403, 'remote self-enroll denial must be 403');
 
+assert.equal(registry.requestEnrollment({speakerId:'no-session',roleBinding:'owner'}, {...ownerContext,sessionId:''}).ok,false);
 const requested = registry.requestEnrollment({ speakerId: 'mac-owner', displayName: 'Mac Owner', roleBinding: 'owner' }, ownerContext);
 assert.strictEqual(requested.ok, true, 'owner should request enrollment');
 assert.strictEqual(requested.request.enrollmentStatus, 'pending_enrollment', 'request should be pending');
