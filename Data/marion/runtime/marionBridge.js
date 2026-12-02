@@ -644,7 +644,7 @@ function fallbackRoute(normalized){
   return{ok:true,marionIntent:{activate:intent!=="simple_chat",intent,confidence:intent==="simple_chat"?0.4:0.82,source:"marionBridge.fallbackRoute.currentTurn"},routing:{intent,domain,knowledgeDomain:["ai","cyber","finance","law","psychology","english"].includes(domain)?domain:"",route:"MARION_PRIMARY",endpoint:CANONICAL_ENDPOINT,source:"marionBridge.fallbackRoute.currentTurn"},intent,domain,knowledgeDomain:["ai","cyber","finance","law","psychology","english"].includes(domain)?domain:"",routerVersion:"marionBridge.fallbackRoute.currentTurn/2.0"};
 }
 function validateRouterResult(result={}){const src=safeObj(result),routing=safeObj(src.routing),marionIntent=safeObj(src.marionIntent),issues=[];if(src.ok===false)issues.push("router_not_ok");if(!safeStr(routing.intent||marionIntent.intent))issues.push("intent_missing");if(!safeStr(routing.domain))issues.push("domain_missing");return{ok:issues.length===0,issues};}
-function extractReply(contract={}){const src=safeObj(contract),finalEnvelope=safeObj(src.finalEnvelope),payload=safeObj(src.payload),synthesis=safeObj(src.synthesis),packet=safeObj(src.packet),packetSynthesis=safeObj(packet.synthesis);const reply=firstText(finalEnvelope.reply,finalEnvelope.text,finalEnvelope.spokenText,src.reply,src.text,src.answer,src.output,src.response,src.message,src.spokenText,payload.reply,payload.text,payload.answer,payload.output,payload.message,synthesis.reply,synthesis.text,synthesis.answer,synthesis.output,synthesis.spokenText,packetSynthesis.reply,packetSynthesis.text,packetSynthesis.answer,packetSynthesis.output,packetSynthesis.spokenText);return (isDiagnosticText(reply)||isRogueFallbackText(reply))?"":reply;}
+function extractReply(contract={}){const src=safeObj(contract),finalEnvelope=safeObj(src.finalEnvelope),payload=safeObj(src.payload),synthesis=safeObj(src.synthesis),packet=safeObj(src.packet),packetSynthesis=safeObj(packet.synthesis);const reply=firstText(...[finalEnvelope.reply,finalEnvelope.text,finalEnvelope.spokenText,src.reply,src.text,src.answer,src.output,src.response,src.message,src.spokenText,payload.reply,payload.text,payload.answer,payload.output,payload.message,synthesis.reply,synthesis.text,synthesis.answer,synthesis.output,synthesis.spokenText,packetSynthesis.reply,packetSynthesis.text,packetSynthesis.answer,packetSynthesis.output,packetSynthesis.spokenText].filter(value => typeof value === "string" && !/^(?:true|false|null|undefined|\[object Object\])$/i.test(value.trim())));return (isDiagnosticText(reply)||isRogueFallbackText(reply))?"":reply;}
 function validateComposeResult(contract={}){
   const issues=[],src=safeObj(contract),completion=safeObj(src.completionStatus),trust=safeObj(src.adaptiveTrustVerification);
   if(!Object.keys(src).length)issues.push("compose_contract_missing");
@@ -3858,3 +3858,12 @@ function classifyRound3CognitiveResilience(prompt=""){
 })();
 /* MARION_PRIVATE_NEON_TRUSTED_ADVISORY_V1_END */
 
+
+// Phase 4: compatibility accessors delegate to the existing pure helpers.
+// These are advisory text helpers only; they never certify or emit a reply.
+Object.assign(module.exports._internal, {
+  normalizeSpokenProjectAliases: require('./spokenAliasNormalizer.js').normalizeSpokenAliases,
+  detectSpokenProjectAliasHit: require('./spokenAliasNormalizer.js').detectAliasHit,
+  resolvePhaseAnchor: require('./phaseAnchorResolver.js').resolvePhaseAnchor,
+  buildPhaseAnchorInstruction: require('./phaseAnchorResolver.js').buildPhaseAnchorPrompt
+});
