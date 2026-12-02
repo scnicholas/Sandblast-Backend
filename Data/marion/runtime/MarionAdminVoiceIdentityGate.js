@@ -34,19 +34,13 @@ function boolish(value) {
 }
 
 function hasTrustedServerAdminProof(input = {}, options = {}) {
-  const auth = input && typeof input.authorization === "object" ? input.authorization : {};
-  return boolish(options.serverSideAdminVoiceAuth) ||
-    boolish(options.trustedServerAuth) ||
-    boolish(options.adminVoiceVerified) ||
-    boolish(options.adminVerified) ||
-    boolish(input.serverSideAdminVoiceAuth) ||
-    boolish(input.trustedServerAuth) ||
-    boolish(input.adminVoiceVerified) ||
-    boolish(input.adminVerified) ||
-    boolish(auth.serverSideAdminVoiceAuth) ||
-    boolish(auth.trustedServerAuth) ||
-    boolish(auth.adminVoiceVerified) ||
-    boolish(auth.adminVerified);
+  // Only the internal server caller can supply the verified principal. Body flags are never proof.
+  const p=options.serverVerifiedAuth;
+  const own=(o,k)=>o && Object.getOwnPropertyDescriptor(o,k)?.value;
+  return !!p && own(p,'verified')===true && own(p,'sessionVerified')===true &&
+    own(p,'verifiedBy')==='server_middleware' && ['owner','admin','administrator'].includes(own(p,'role')) &&
+    typeof own(p,'sessionId')==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(own(p,'sessionId')) &&
+    (!input.sessionId || input.sessionId===own(p,'sessionId')) && options.trustedServerAuth===true;
 }
 
 function evaluateAdminVoiceIdentity(input = {}, options = {}) {
