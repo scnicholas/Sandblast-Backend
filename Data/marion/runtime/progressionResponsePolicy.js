@@ -22,7 +22,7 @@ function validationForPhase(phaseKey = "") {
 }
 
 function isThinProgressionReply(value = "") {
-  return /^\s*(continue|next|ok|done|proceed)\.?\s*$/i.test(safeStr(value));
+  return /^(?:continue|next|ok|done|proceed|keep going|i can continue from your next instruction)[.!?]*$/i.test(safeStr(value));
 }
 
 function expandedNextAction(phaseKey = "") {
