@@ -506,7 +506,12 @@ function makeNyxBoundaryResponse(response, voiceEnvelope, telemetry, outputPolic
   // approve the SAME certified Marion final; never manufacture speech from a
   // text fallback or turn a stabilizer denial into permission.
   const approvedSpokenText = stabilizer ? safeText(stabilizer.spokenText) : policySpokenText;
-  const speakAllowed = adminVoiceDeliveryAllowed && policy.speakAllowed === true &&
+  const certifiedBoundary=marionFinalCertificationInspection(base);
+  const boundaryLock=require('./privateOperatorBoundaryLock.js');
+  const speakAllowed = certifiedBoundary.ok && certifiedBoundary.contract==='canonical' &&
+    boundaryLock.isVerifiedOperatorContext({sessionId:env.sessionId,turnId:env.turnId}) &&
+    boundaryLock.matchesBoundPacket(base,{sessionId:env.sessionId,turnId:env.turnId}) &&
+    adminVoiceDeliveryAllowed && policy.speakAllowed === true &&
     (!stabilizer || (stabilizer.speakAllowed === true && stabilizer.finalApproved === true)) &&
     !originalReplyEchoSuppressed && !fallbackUsed &&
     Boolean(approvedSpokenText) && approvedSpokenText === policySpokenText &&
@@ -667,7 +672,7 @@ function makeNyxBoundaryResponse(response, voiceEnvelope, telemetry, outputPolic
   });
 }
 
-async function handleVoiceTranscript(input, options) {
+async function handleVoiceTranscriptCore(input, options) {
   if (!voiceAuthorityDependenciesReady()) return voiceAuthorityRuntimeUnavailableResponse();
   const opts = options && typeof options === 'object' ? options : {};
   const telemetryEvents = [];
@@ -694,6 +699,7 @@ async function handleVoiceTranscript(input, options) {
     adminOnlyVoiceDelivery: true,
     // The verified middleware session wins over any caller-supplied session label.
     sessionId: verifiedPrincipalSession || inputObj.sessionId || '',
+    turnId: verifiedOwnerPrincipal ? opts.serverVerifiedAuth.turnId : '',
     serverSideAdminVoiceAuth: optionAdminVoiceVerified,
     trustedServerAuth: optionAdminVoiceVerified,
     adminVoiceVerified: optionAdminVoiceVerified,
@@ -807,6 +813,11 @@ async function handleVoiceTranscript(input, options) {
   envelope = normalizationResult.envelope;
   telemetryEvents.push(createVoiceTelemetryEvent('voice.transcript.normalized', envelope, normalizationResult.normalization));
 
+  const voiceIntent = require('./MarionVoiceIntentClassifier.js').classifyMarionVoiceIntent({transcript:envelope.transcript});
+  const voiceClasses = require('./MarionVoiceIntentClasses.js').INTENT_CLASSES;
+  if (authResult.authorization.restricted === true || voiceIntent.intentClass===voiceClasses.ACTION_COMMAND) {
+    return phase2VoiceDenial('VOICE_COMMAND_CONFIRMATION_REQUIRED', true);
+  }
   const bridge = opts.bridge || loadMarionBridge();
 
   const deliveryMeta = voiceDeliveryMetaFromEnvelope(envelope, {});
@@ -815,13 +826,24 @@ async function handleVoiceTranscript(input, options) {
   const bridgePublicAgent = resolveVoicePublicAgent(envelope, envelope.adminVoiceDeliveryAllowed === true, opts);
   const bridgeSource = resolveVoiceSource(envelope, opts);
 
+  // Only reached after scoped principal admission and the voice gate. Reuse the
+  // same trusted private Bridge contract as the admin-text path, never input flags.
+  const trustedBridgeContext = {
+    privateAdminConversation:true, authenticatedOperator:true,adminVerified:true,
+    serverSideAdminAuth:true,trustedServerAuth:true,sessionVerified:true,verified:true,
+    scope:'private_admin',audience:'owner',publicSurfaceOnly:false,publicUserFacing:false,
+    partitionKey:'private:admin:'+envelope.sessionId,memoryPartition:'private:admin:'+envelope.sessionId
+  };
   const bridgePayload = {
+    ...trustedBridgeContext,
     input: envelope.transcript,
     text: envelope.transcript,
     userQuery: envelope.transcript,
     query: envelope.transcript,
     message: envelope.transcript,
     transcript: envelope.transcript,
+    sessionId: envelope.sessionId,
+    turnId: envelope.turnId,
     originalTranscript: envelope.originalTranscript || envelope.transcript,
     inputChannel: 'voice',
     source: bridgeSource,
@@ -899,7 +921,7 @@ async function handleVoiceTranscript(input, options) {
     }
   };
 
-  const bridgeContext = Object.assign({}, opts.context || {}, {
+  const bridgeContext = Object.assign({}, opts.context || {}, trustedBridgeContext, {
     inputChannel: 'voice',
     source: bridgeSource,
     publicAgent: bridgePublicAgent,
@@ -910,6 +932,8 @@ async function handleVoiceTranscript(input, options) {
     publicUsersCanAddressMarion: false,
     sessionId: envelope.sessionId,
     requestId: envelope.requestId,
+    turnId: envelope.turnId,
+    serverVerifiedAuth: opts.serverVerifiedAuth,
     adminOnlyVoiceDelivery: true,
     adminVoiceVerified: envelope.adminVoiceVerified === true,
     adminVoiceDeliveryAllowed: envelope.adminVoiceDeliveryAllowed === true,
@@ -941,7 +965,12 @@ async function handleVoiceTranscript(input, options) {
   // speech unless the same Marion current-turn signature gate used by the text
   // path certifies the complete final packet.
   const finalInspection = marionFinalCertificationInspection(bridgeResponse);
-  const certifiedVoiceFinal = finalInspection.ok ? finalInspection : null;
+  const canonical = finalInspection.envelope || {};
+  const principal = opts.serverVerifiedAuth || {};
+  const certifiedVoiceFinal = finalInspection.ok && finalInspection.contract === 'canonical' &&
+    canonical.sessionId === principal.sessionId && canonical.sessionId === envelope.sessionId &&
+    (canonical.meta?.turnId || canonical.turnId) === principal.turnId && envelope.turnId === principal.turnId &&
+    require('./privateOperatorBoundaryLock.js').matchesBoundPacket(bridgeResponse,{sessionId:envelope.sessionId,turnId:envelope.turnId}) ? finalInspection : null;
   if (!certifiedVoiceFinal) {
     telemetryEvents.push(createVoiceTelemetryEvent('voice.marion.final.rejected', envelope, {
       error: 'MARION_FINAL_AUTHORITY_REQUIRED'
@@ -1584,7 +1613,7 @@ async function handleLingoSentinelPrivateVoiceDelivery(input, options) {
   const payload = input && typeof input === 'object' ? input : { transcript: String(input || '') };
   const transcript = payload.transcript || payload.text || payload.message || payload.query || payload.input || '';
 
-  const result = await handleVoiceTranscript(Object.assign({}, payload, {
+  const result = await module.exports.handleVoiceTranscript(Object.assign({}, payload, {
     transcript,
     inputChannel: 'voice',
     source: 'lingosentinel-private-admin-voice',
@@ -1978,3 +2007,58 @@ try {
     } catch (_) {return rejectedMarionTextResponse('MARION_VERIFIED_SCOPE_UNAVAILABLE');}
   };
 })();
+
+
+// A denied public voice packet carries only fixed public metadata, never upstream text.
+function phase2VoiceDenial(reason, authenticated=false) {
+  const confirmation=authenticated && reason==='VOICE_COMMAND_CONFIRMATION_REQUIRED';
+  const reply=confirmation?'Explicit confirmation is required before executing this action.':'';
+  return {ok:false,final:false,marionFinal:false,canEmit:false,blocked:true,publicAgent:'Nyx',
+    inputChannel:'voice',source:'voice',reply,text:reply,message:reply,spokenText:'',
+    voice:{speakAllowed:false,spokenText:'',textToSynth:'',voiceMode:'silent',adminVoiceDeliveryAllowed:false},
+    voiceEnvelope:{authorizationState:authenticated?'authorized':'blocked',audioStored:false,noRawAudioStored:true},
+    requiresConfirmation:confirmation,reason};
+}
+async function phase2ScopedVoice(input,options,invoke) {
+  const opts=options&&typeof options==='object'?options:{};
+  if(!gatewayVerifiedPrincipal(opts,['owner','admin','administrator']) ||
+      !(hasOptionAdminVoiceProof(opts)||hasOptionAdminVoiceProof(opts.authorization)||hasOptionAdminVoiceProof(opts.output))) {
+    return phase2VoiceDenial('VOICE_AUTHORIZATION_REQUIRED');
+  }
+  const p=opts.serverVerifiedAuth;
+  const turnId=Object.getOwnPropertyDescriptor(p,'turnId')?.value||randomUUID();
+  const valid=(v,max)=>typeof v==='string'&&v.length<=max&&/^[a-zA-Z0-9_.:-]+$/.test(v);
+  if(!valid(turnId,120)||!valid(p.sessionId,160))return phase2VoiceDenial('VOICE_BINDING_INVALID');
+  const raw=input&&typeof input==='object'?input:{transcript:input};
+  // Explicit public surface markers can only narrow authority, never grant it.
+  const publicMarker=x=>x&&typeof x==='object'&&(x.publicSurfaceOnly===true||x.publicIdentityLock===true||String(x.audience||'').toLowerCase()==='public'||String(x.surfaceAgent||'').toLowerCase()==='nyx'||/(?:sandblast_channel_widget|cosmos-widget|nyx-widget|public_interface|webflow|sandblast\.channel)/i.test(String(x.source||'')));
+  if(publicMarker(raw)||publicMarker(opts)||publicMarker(opts.context))return phase2VoiceDenial('VOICE_PUBLIC_SURFACE_DENIED');
+  if((raw.sessionId && raw.sessionId!==p.sessionId)||(raw.turnId && raw.turnId!==turnId))return phase2VoiceDenial('VOICE_BINDING_CONFLICT');
+  // Copy only voice data; server options remain separate from request data.
+  const data={};for(const k of ['transcript','text','message','query','userQuery','input','locale','confidence','speakerHint','claimedSpeaker','speakerConfidence','detectedSpeakerId','speakerId','voiceMatchStatus','requestId']) {
+    const v=Object.getOwnPropertyDescriptor(raw,k)?.value;if(typeof v==='string'||typeof v==='number')data[k]=v;
+  }
+  Object.assign(data,{sessionId:p.sessionId,turnId});
+  const principal={verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:p.role,sessionId:p.sessionId,turnId};
+  const bound={role:p.role,sessionRole:p.role,sessionId:p.sessionId,sessionVerified:true,adminVoiceVerified:true,adminVoiceTokenVerified:true,serverSideAdminVoiceAuth:true};
+  const next={...opts,...bound,authorization:{...opts.authorization,...bound},serverVerifiedAuth:principal};
+  try {return await require('./privateOperatorBoundaryLock.js').withVerifiedGatewayTurn(principal,turnId,()=>invoke(data,next));}
+  catch(_){return phase2VoiceDenial('VOICE_RUNTIME_UNAVAILABLE',true);}
+}
+async function handleVoiceTranscript(input, options) {
+  return phase2ScopedVoice(input,options,handleVoiceTranscriptCore);
+}
+
+const phase2PreviousVoice=module.exports.handleVoiceTranscript;
+module.exports.handleVoiceTranscript=async function(input,options){
+  return phase2ScopedVoice(input,options,async(data,opts)=>{
+    const result=await phase2PreviousVoice(data,opts);
+    if(!result||result.ok!==true) return phase2VoiceDenial('VOICE_FINAL_OR_POLICY_DENIED',true);
+    const checked=marionFinalCertificationInspection(result);
+    if(!checked.ok||checked.contract!=='canonical'||!require('./privateOperatorBoundaryLock.js').matchesBoundPacket(result,{sessionId:data.sessionId,turnId:data.turnId}) ||
+      (result.voice?.speakAllowed===true && (result.voice.spokenText!==checked.reply || result.voice.finalApproved!==true))) return phase2VoiceDenial('VOICE_POST_PROJECTION_CERTIFICATION_FAILED',true);
+    // Restore a fixed state enum removed by the legacy key-name redactor, not credentials.
+    if(result.voiceEnvelope)result.voiceEnvelope.authorizationState='authorized';
+    return result;
+  });
+};
