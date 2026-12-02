@@ -7132,6 +7132,12 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
   api.safeResponse=api.attachVisibleReplyAliases;
   api.isMarionFinalEnvelope=function(value){
     const v=obj(value),f=Object.keys(obj(v.finalEnvelope)).length?obj(v.finalEnvelope):v;
+    // A valid nested certificate does not override contradictory outer denial.
+    if (f !== v && [v,obj(v.payload)].some(node => node.ok===false || node.final===false ||
+        node.marionFinal===false || node.canEmit===false || node.blocked===true ||
+        node.requiresRetry===true || node.awaitingMarion===true || node.recoverySuggested===true)) return false;
+    if (f !== v && [v,obj(v.payload)].some(node => aliases.some(k =>
+        typeof node[k]==="string" && node[k].length>0 && node[k]!==f.reply))) return false;
     return validateReplyContract(f).ok && f.ok===true && f.final===true &&
       f.marionFinal===true && f.currentTurnBound===true &&
       f.semanticAuthority==="marion" && obj(f.completionStatus).complete===true &&
