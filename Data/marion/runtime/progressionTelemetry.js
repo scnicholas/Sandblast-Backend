@@ -10,7 +10,7 @@ function safeStr(value) { return value == null ? "" : String(value).replace(/\s+
 function safeObj(value) { return value && typeof value === "object" && !Array.isArray(value) ? value : {}; }
 function safeArray(value) { return Array.isArray(value) ? value : []; }
 function hashText(value) { const s = safeStr(value).toLowerCase(); let h = 0; for (let i = 0; i < s.length; i += 1) { h = ((h << 5) - h) + s.charCodeAt(i); h |= 0; } return String(h >>> 0); }
-function isThinReply(value = "") { return /^\s*(continue|next|ok|done|proceed)\.?\s*$/i.test(safeStr(value)); }
+function isThinReply(value = "") { return require("./progressionResponsePolicy.js").isThinProgressionReply(value); }
 
 
 function normalizeLaneRecencyTelemetry(value = {}) {
