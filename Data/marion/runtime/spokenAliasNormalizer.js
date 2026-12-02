@@ -14,6 +14,11 @@ const SPOKEN_ALIAS_RULES = [
   {
     canonical: 'LanguageSphere',
     aliases: [
+      'the language sphere',
+      'the language ca',
+      'language see a',
+      'language c a',
+      'language ca',
       'language sphere',
       'languagesphere',
       'language fair',
