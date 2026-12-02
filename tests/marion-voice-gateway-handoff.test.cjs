@@ -1,31 +1,17 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-const { createRequire } = require('node:module');
-
-const runtime = path.resolve(__dirname, '..', 'Data', 'marion', 'runtime', 'MarionVoiceGateway.js');
-const source = fs.readFileSync(runtime, 'utf8');
-function load() {
-  const module = { exports: {} };
-  const nativeRequire = createRequire(runtime);
-  const requireStub = (id) => id.startsWith('.') ? {} : nativeRequire(id);
-  const context=vm.createContext({
-    require: requireStub, module, exports: module.exports, console,
-    process: { env: {} }, setTimeout, clearTimeout
-  });
-  vm.runInContext(source, context, {filename:runtime,timeout:5000});
-  return {api:module.exports, toRealm:(value)=>vm.runInContext("("+JSON.stringify(value)+")",context)};
-}
+// Load the real Gateway and its request-scoped boundary. The old VM loader
+// replaced every local dependency with {}, including the mandatory scope lock.
+// Only the Bridge transport is injected, so no external service is contacted.
+const api = require('../Data/marion/runtime/MarionVoiceGateway.js');
 const principal = Object.freeze({verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:'owner',sessionId:'verified-session-25'});
 const input = {text:'How can a small business improve cash flow?',sessionId:'spoofed-session',turnId:'spoofed-turn',partitionKey:'public:spoof',sessionVerified:false,adminVerified:false};
-function call(options={}) {
-  const {api,toRealm}=load();
+async function call(options={}) {
   const calls=[];
   const bridge={handleMarionAdminConversation(payload,context){calls.push({payload,context});return {ok:false, final:false, marionFinal:false,canEmit:false,error:'MARION_FINAL_AUTHORITY_REQUIRED'};}};
-  return api.handleMarionAdminConversation(toRealm(input),Object.assign(toRealm({serverVerifiedAuth:principal,adminVerified:true,...options}),{bridge})).then(result=>({result,calls}));
+  const result=await api.handleMarionAdminConversation({...input},{serverVerifiedAuth:principal,adminVerified:true,...options,bridge});
+  return {result,calls};
 }
 test('verified middleware session and fresh turn reach both Bridge arguments',async()=>{
   const {calls,result}=await call();
@@ -42,10 +28,12 @@ test('verified middleware session and fresh turn reach both Bridge arguments',as
   assert.equal(payload.partitionKey,'private:admin:'+principal.sessionId);
   assert.equal(context.partitionKey,payload.partitionKey);
   assert.equal(context.memoryPartition,payload.memoryPartition);
-  assert.equal(result.ok,false); // no unauthorized promotion of failed Bridge result
+  assert.equal(result.ok,false);
+  const second=await call();assert.equal(second.calls.length,1);assert.notEqual(second.calls[0].payload.turnId,payload.turnId);
 });
 test('server-owned principal turn takes priority over caller turn',async()=>{
   const {calls}=await call({serverVerifiedAuth:{...principal,turnId:'middleware-turn-A'}});
+  assert.equal(calls.length,1);
   assert.equal(calls[0].payload.turnId,'middleware-turn-A');
   assert.equal(calls[0].context.turnId,'middleware-turn-A');
 });
@@ -57,6 +45,7 @@ test('unverified request is rejected before Bridge executes',async()=>{
 });
 test('untrusted options session and authorization flags do not override middleware principal',async()=>{
   const {calls}=await call({sessionId:'spoofed-option-session',sessionVerified:false,authorization:{sessionVerified:false},context:{sessionId:'spoofed-context-session',partitionKey:'public:other'}});
+  assert.equal(calls.length,1);
   assert.equal(calls[0].payload.sessionId,principal.sessionId);
   assert.equal(calls[0].context.sessionId,principal.sessionId);
   assert.equal(calls[0].context.sessionVerified,true);
@@ -64,11 +53,10 @@ test('untrusted options session and authorization flags do not override middlewa
 });
 test('Bridge cannot authorize text-to-voice with an output flag alone',async()=>{
   const {calls}=await call({adminVoiceDeliveryAllowed:false,adminVoiceRuntimeApproval:false});
+  assert.equal(calls.length,1);
   assert.equal(calls[0].payload.adminVoiceDeliveryAllowed,false);
   assert.equal(calls[0].context.adminVoiceDeliveryAllowed,false);
-  const {api,toRealm}=load();
-  // A deliberately forged Bridge result cannot pass certification or open voice output.
-  const result=await api.handleMarionAdminConversation(toRealm({text:'test'}), Object.assign(toRealm({serverVerifiedAuth:principal,adminVerified:true}),{bridge:{handleMarionAdminConversation(){return {ok:true,final:true,marionFinal:true,reply:'unsafe',adminVoiceDeliveryAllowed:true};}}}));
+  const result=await api.handleMarionAdminConversation({text:'test'},{serverVerifiedAuth:principal,adminVerified:true,bridge:{handleMarionAdminConversation(){return {ok:true,final:true,marionFinal:true,reply:'unsafe',adminVoiceDeliveryAllowed:true};}}});
   assert.equal(result.ok,false);
   assert.equal(result.canEmit,false);
 });
