@@ -37,13 +37,18 @@ function ownerContext() {
   assert.ok(issued.challenge && issued.challenge.challengeId);
   assert.ok(issued.challenge && issued.challenge.phrase);
 
+  const captureContext={...ctx,speechCaptureAttestation:{verified:true,source:'trusted_voice_capture',sessionId:ctx.sessionId,speakerId:'mac-owner',attestationId:'fixture-continuity-capture'}};
+  assert.equal(continuity.openContinuityWindow({challengeId:issued.challenge.challengeId,responsePhrase:issued.challenge.phrase,speakerId:'mac-owner'},ctx).ok,false);
+  const verified=challenge.checkChallenge({challengeId:issued.challenge.challengeId,speakerId:'mac-owner',challengeResponse:issued.challenge.phrase},captureContext);
+  assert.equal(verified.liveChallengeVerified,true);
   const opened = continuity.openContinuityWindow({
+    challengeProof:verified.challengeProof,
     challengeId: issued.challenge.challengeId,
     responsePhrase: issued.challenge.phrase,
     speakerId: "mac-owner",
     roleBinding: "owner",
     sessionId: ctx.sessionId
-  }, ctx);
+  }, captureContext);
   assert.strictEqual(opened.ok, true);
   assert.strictEqual(opened.trustedVoiceWindowActive, true);
   assert.strictEqual(opened.continuityWindowVerified, true);
@@ -51,6 +56,7 @@ function ownerContext() {
   assert.ok(opened.windowId);
   assert.ok(opened.continuityToken);
 
+  assert.equal(continuity.openContinuityWindow({challengeProof:verified.challengeProof,speakerId:"mac-owner"},captureContext).ok,false);
   const checked = continuity.checkContinuityWindow({
     windowId: opened.windowId,
     continuityToken: opened.continuityToken,
