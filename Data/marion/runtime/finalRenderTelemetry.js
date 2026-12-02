@@ -183,3 +183,34 @@ module.exports = {
   applyFinalRenderTelemetryToPacket,
   default: buildFinalRenderTelemetry
 };
+
+// R2 Phase 5: last-mile diagnostics may identify a thin draft and request recomposition.
+// Never overwrite signed/denied packets or convert a suggested draft into an emitted final.
+function enforceFinalProgressionReply(options = {}) {
+  const o = safeObj(options), p = safeObj(o.packet);
+  const policy = require('./progressionResponsePolicy.js');
+  const raw = typeof o.reply === 'string' ? o.reply : '';
+  const noAuthority = {final:false,marionFinal:false,canEmit:false,requiresCertification:true};
+  const deniedOrAuthorityBearing = [p, safeObj(p.finalEnvelope), safeObj(p.payload), safeObj(safeObj(p.payload).finalEnvelope)].some(v =>
+    v.ok === false || v.blocked === true || v.requiresRetry === true || v.awaitingMarion === true || v.final === true || v.marionFinal === true || v.canEmit === true || v.finalApproved === true || v.finalEnvelopeTrusted === true || v.signature != null || v.finalEnvelopeSignature != null || v.finalSignature != null || v.adaptiveTrustVerification != null || v.completionStatus != null);
+  if (deniedOrAuthorityBearing || p.finalEnvelope != null || safeObj(p.payload).finalEnvelope != null) {
+    return {...noAuthority,replaced:false,draftOnly:true,requiresRecompose:false,reason:'authority_or_denial_present'};
+  }
+  const carry = safeObj(p.progressionRefinement);
+  if (o.draftOnly !== true || carry.active !== true || !policy.isThinProgressionReply(raw)) {
+    return {...noAuthority,replaced:false,draftOnly:true,requiresRecompose:false,reason:'not_eligible_draft'};
+  }
+  const text = typeof o.text === 'string' ? o.text : '';
+  if (p.userText != null && p.userText !== text) return {...noAuthority,replaced:false,draftOnly:true,requiresRecompose:false,reason:'input_mismatch'};
+  const shape = require('./progressionShape.js');
+  const ctx = {progressionRefinement:carry};
+  if (shape.phase5SelectContinuityLane(text,ctx) !== 'ordinary') return {...noAuthority,replaced:false,draftOnly:true,requiresRecompose:false,reason:'no_ordinary_progression_carry'};
+  // Recommend recomposition, never emit or bless a synthetic final.
+  const profile = shape.buildProgressionProfile(text,ctx);
+  if (!profile.active) return {...noAuthority,replaced:false,draftOnly:true,requiresRecompose:false,reason:'inactive_progression'};
+  const draftReply = policy.shapeProgressionReply({reply:raw,text,profile,memory:carry});
+  if (typeof draftReply !== 'string' || !draftReply.trim() || policy.isThinProgressionReply(draftReply)) return {...noAuthority,replaced:false,draftOnly:true,requiresRecompose:true,reason:'thin_draft_requires_composer'};
+  return {...noAuthority,replaced:true,draftOnly:true,requiresRecompose:true,draftReply,reason:'thin_draft_requires_composer'};
+}
+module.exports.isThinProgressionReply = value => require('./progressionResponsePolicy.js').isThinProgressionReply(value);
+module.exports.enforceFinalProgressionReply = enforceFinalProgressionReply;
