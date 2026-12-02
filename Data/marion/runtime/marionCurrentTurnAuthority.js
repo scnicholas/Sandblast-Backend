@@ -928,7 +928,7 @@ function currentTurnCertified(value, input) {
   // An immutable certified reply must be the one visible through all populated aliases.
   for (const item of [value, f, p]) {
     for (const key of ["authoritativeReply", "reply", "text", "message", "answer", "response",
-      "output", "displayReply", "visibleReply", "finalReply", "directReply", "spokenText"]) {
+      "output", "displayReply", "visibleReply", "finalReply", "directReply", "publicReply", "spokenText", "speechText"]) {
       if (typeof item[key] === "string" && item[key].length && item[key] !== f.reply) return false;
     }
   }
@@ -1321,27 +1321,24 @@ module.exports = {
     // An envelope claiming certification for a different session/turn must
     // never be returned as an accepted result. Drafts without certification
     // still proceed to the canonical finalizer (no new authority here).
-    const f = isObj(original) && isObj(original.finalEnvelope) ? original.finalEnvelope : {};
-    if (isPrivateMarionContext(input) && (f.final === true || f.marionFinal === true) &&
-        original.ok !== false && original.requiresRetry !== true && f.requiresRetry !== true &&
-        f.completionStatus?.complete !== false && f.adaptiveTrustVerification?.allowEmit !== false &&
-        !currentTurnCertified(original, input)) {
-      return {ok:false, final:false, marionFinal:false, canEmit:false, blocked:true,
-        requiresRetry:true, awaitingMarion:true, reply:"", text:"", spokenText:"",
-        memoryPatch:{}, sessionPatch:{}, stateSpinePatch:{},
-        error:"MARION_FINAL_AUTHORITY_REQUIRED",
-        diagnostics:{currentTurnAuthorityRejection:"invalid_certified_turn_or_session"}};
-    }
+    const claims = value => isObj(value) && [value, value.finalEnvelope, value.payload].some(node =>
+      isObj(node) && (node.final === true || node.marionFinal === true));
+    const reject = () => ({ok:false, final:false, marionFinal:false, canEmit:false, blocked:true,
+      requiresRetry:true, awaitingMarion:true, reply:"", text:"", spokenText:"", speechText:"",
+      authoritativeReply:"", publicReply:"", displayReply:"", visibleReply:"", finalReply:"", directReply:"",
+      answer:"", response:"", output:"", message:"", memoryPatch:{}, sessionPatch:{}, stateSpinePatch:{},
+      error:"MARION_FINAL_AUTHORITY_REQUIRED",
+      diagnostics:{currentTurnAuthorityRejection:"invalid_certified_turn_or_session"}});
+    if (isPrivateMarionContext(input) && claims(original) && !currentTurnCertified(original, input)) return reject();
     // A rejected upstream packet must never be promoted by optional decorators.
     if (isObj(original) && (original.ok === false || original.final === false ||
         original.canEmit === false || original.blocked === true || original.requiresRetry === true)) return original;
     const result = prior.apply(this, arguments);
     const check = (out) => {
       if (!isObj(original) || !isPrivateMarionContext(input)) return out;
-      if ((original.final === true || original.marionFinal === true || original.canEmit === true) &&
-          !currentTurnCertified(original, input)) return original;
+      if (claims(out) && !currentTurnCertified(out, input)) return reject();
       if (!currentTurnCertified(original, input) && isObj(out) &&
-          (out.final === true || out.marionFinal === true || out.canEmit === true)) return original;
+          (claims(out) || (out.canEmit === true && original.canEmit !== true))) return reject();
       return out;
     };
     return result && typeof result.then === "function" ? result.then(check) : check(result);
