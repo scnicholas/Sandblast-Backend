@@ -28,6 +28,7 @@ function defaultMarionReply(intent) {
 async function handleMarionVoiceDelivery(input = {}, deps = {}) {
   const transcript = cleanText(input.transcript || input.text || input.message || input.query || "");
   const context = input.context && typeof input.context === "object" ? input.context : {};
+  const proof = require("./MarionVoiceAuthorizationGate.js").hasTrustedAdminVoiceProof({sessionId: input.sessionId}, deps);
   const identity = evaluateAdminVoiceIdentity({
     speakerHint: input.speakerHint,
     speaker: input.speaker,
@@ -35,7 +36,11 @@ async function handleMarionVoiceDelivery(input = {}, deps = {}) {
     adminToken: input.adminToken,
     token: input.token,
     headers: input.headers || {}
-  }, deps.identityOptions || {});
+  }, { trustedServerAuth: proof });
+  // The older helper also accepts configured tokens; this lane requires the middleware principal.
+  identity.authorized = proof && identity.authorized === true;
+  identity.adminVoiceAllowed = identity.authorized;
+  if(!identity.authorized){identity.reason="VERIFIED_VOICE_PRINCIPAL_REQUIRED";identity.identityMode="unverified";}
 
   const intent = classifyMarionVoiceIntent({
     transcript,
@@ -45,11 +50,9 @@ async function handleMarionVoiceDelivery(input = {}, deps = {}) {
   });
 
   const decision = evaluateMarionVoiceAuthorityDecision({ intent, identity, context });
-  const marionReply = cleanText(
-    typeof deps.composeMarionReply === "function"
-      ? await deps.composeMarionReply({ transcript, intent, identity, decision, context })
-      : input.marionReply || input.reply || defaultMarionReply(intent)
-  );
+  // This legacy route is decision-only. Never invoke a composer on denial or
+  // pending confirmation, and never emit unsigned caller-provided reply text.
+  const marionReply = identity.authorized ? defaultMarionReply(intent) : "Protected voice access requires verified authorization.";
 
   const delivery = evaluateMarionVoiceDelivery({
     reply: marionReply,
@@ -58,6 +61,17 @@ async function handleMarionVoiceDelivery(input = {}, deps = {}) {
     decision
   });
 
+  // Canonical protected speech must use the primary Gateway, not this legacy
+  // policy helper. Confirmation remains visible text, not execution or speech.
+  Object.assign(delivery,{speakAllowed:false,spokenText:'',deliveryMode: decision.requiresConfirmation ? 'text_only_confirmation_required' : 'text_only',reason:'CANONICAL_VOICE_GATEWAY_REQUIRED'});
+  if(identity.authorized && decision.allowed===true && decision.requiresConfirmation!==true && !require('./MarionVoiceAuthorizationGate.js').isRestrictedTranscript(transcript)) {
+    // Delegate only the nonrestricted path. Do not accept composeMarionReply,
+    // arbitrary input.reply, or an unsigned bridge response as speech authority.
+    const result=await require('./MarionVoiceGateway.js').handleVoiceTranscript(input,deps);
+    if(result.ok===true && result.final===true && result.voice?.speakAllowed===true && result.voice.spokenText===result.reply) {
+      Object.assign(delivery,{speakAllowed:true,spokenText:result.voice.spokenText,textDisplay:result.reply,deliveryMode:'admin_voice_full',reason:'CERTIFIED_VOICE_GATEWAY_DELIVERY'});
+    }
+  }
   return {
     ok: true,
     version: VERSION,
