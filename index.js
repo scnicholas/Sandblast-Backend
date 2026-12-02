@@ -2742,7 +2742,7 @@ try {
 // Public voice entrypoint stays Nyx-facing while Marion remains the hidden authority.
 // This route accepts transcript-only payloads. Raw audio must never be stored here.
 // V1.3 hardens the projection layer against transcript echo promotion.
-const NYX_VOICE_TRANSCRIPT_ROUTE_VERSION = "nyx.voiceTranscriptRoute/1.9-phase4-speaker-identity-boundary";
+const NYX_VOICE_TRANSCRIPT_ROUTE_VERSION = "nyx.voiceTranscriptRoute/1.10-phase4-bound-final";
 const MARION_ADMIN_ONLY_VOICE_DELIVERY_VERSION = "marion.adminOnlyVoiceDelivery/1.0";
 const MARION_ADMIN_CONVERSATION_ROUTE_VERSION = "marion.adminConversationRoute/1.6-review-store-migration-diagnostics";
 
@@ -4274,7 +4274,7 @@ app.get([...NYX_VOICE_TRANSCRIPT_ROUTES, ...NYX_VOICE_TRANSCRIPT_HEALTH_ROUTES],
       v: PUBLIC_INDEX_VERSION,
       t: now(),
       noRawAudioStored: true,
-      promotionHardlockVersion: "nyx.voiceReplyPromotionHardlock/1.7-phase2-speech-sync",
+      promotionHardlockVersion: "nyx.voiceReplyPromotionHardlock/1.8-phase4-bound-final",
       deploymentParityVersion: NYX_VOICE_DEPLOYMENT_PARITY_VERSION,
       renderDeployParityRequired: true,
       echoSuppressionHardlock: true,
@@ -4407,15 +4407,16 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
     ? cleanText(adminVoiceAuth.sessionId || (adminVoiceAuth.session && adminVoiceAuth.session.id) || "")
     : "";
   const voiceSessionRole = adminVoiceAuth.verified === true
-    ? (cleanText(adminVoiceAuth.role || (adminVoiceAuth.session && adminVoiceAuth.session.role) || "") || "owner")
+    ? (cleanText(adminVoiceAuth.role || (adminVoiceAuth.session && adminVoiceAuth.session.role) || "").toLowerCase() || "blocked")
     : "blocked";
   // Never derive a private voice principal from body fields or labels.
   const voiceServerPrincipal = Object.freeze({
-    verified: voiceSessionVerified && adminVoiceAuth.testBypass !== true,
+    verified: voiceSessionVerified && adminVoiceAuth.testBypass !== true && ["owner", "admin", "administrator"].includes(voiceSessionRole),
     sessionVerified: voiceSessionVerified,
     verifiedBy: "server_middleware",
     sessionId: voiceSessionId,
-    role: voiceSessionRole
+    role: voiceSessionRole,
+    turnId: crypto.randomUUID()
   });
 
 
@@ -4434,6 +4435,7 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
       sessionRole: voiceSessionRole,
       requestTrustedSpeakerHint: adminVoiceAuth.verified === true,
       sessionId: voiceSessionId,
+      turnId: voiceServerPrincipal.turnId,
       requestId: traceId,
       userAgent: cleanText(req.headers["user-agent"] || ""),
       client: cleanText(body.client || "web"),
@@ -4503,35 +4505,45 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
           gatewaySpeakAllowed: voice.speakAllowed === true,
           gatewayFinalApproved: voice.finalApproved === true
         } : undefined;
-    const adminVoiceDeliveryAllowed = adminVoiceAuth.verified === true && (
-      voice.adminVoiceDeliveryAllowed === true ||
-      voiceEnvelope.adminVoiceDeliveryAllowed === true ||
-      cleanText(voiceEnvelope.authorizationState || "") === "authorized"
-    );
-    const rawPromotedReply = nyxVoiceRouteReplyText(packet) || nyxVoiceRouteReplyText(voice);
-    const allowProtectedStatusFinal = adminVoiceDeliveryAllowed &&
-      (voice.finalApproved === true || voice.finalEnvelopeOnly === true || voice.protectedStatusIntent === true) &&
-      nyxVoiceRouteIsProtectedStatusReply(rawPromotedReply);
-    const promotedReply = nyxVoiceRouteIsInputEchoReply(rawPromotedReply, packet, body, { allowProtectedStatusFinal }) ? "" : rawPromotedReply;
-    const reply = nyxVoiceRouteEnsureNonEmptyReply(promotedReply, packet, body);
-    const promotedSafe = nyxVoiceRouteSafePublicReply(promotedReply);
-    const rawSpokenCandidate = cleanText(voice.spokenText || ((voice.speakAllowed === true || allowProtectedStatusFinal) ? (promotedSafe || reply) : ""));
-    const spokenCandidateEchoSuppressed = nyxVoiceRouteIsInputEchoReply(rawSpokenCandidate, packet, body, {
-      allowProtectedStatusFinal: allowProtectedStatusFinal || (adminVoiceDeliveryAllowed && nyxVoiceRouteIsProtectedStatusReply(rawSpokenCandidate))
-    });
-    const promotedEchoSuppressed = Boolean(rawPromotedReply && !promotedReply);
-    const voiceEchoSuppressed = promotedEchoSuppressed || spokenCandidateEchoSuppressed;
-    const voiceReplyPromotionFallback = (!promotedSafe && Boolean(reply)) || voiceEchoSuppressed || voice.replyPromotionFallback === true;
-    const routeSpeakAllowed = adminVoiceDeliveryAllowed &&
-      (voice.speakAllowed === true || allowProtectedStatusFinal) &&
-      !voiceEchoSuppressed &&
-      Boolean(rawSpokenCandidate || promotedSafe || reply);
-    const spokenCandidate = routeSpeakAllowed ? (rawSpokenCandidate || promotedSafe || reply) : "";
-    const spokenText = routeSpeakAllowed ? (nyxVoiceRouteSafePublicReply(spokenCandidate) || reply) : "";
-    const projectedVoiceMode = nyxVoiceRouteProjectedVoiceMode(voice.voiceMode, routeSpeakAllowed, spokenText);
+    // PHASE4_NYX_ROUTE_BOUND_FINAL_START
+    // Only the verified middleware session and server-generated turn may carry a final.
+    // A readable fallback or status phrase must never override a Gateway denial.
+    const routeProof = typeof MarionVoiceGateway.inspectMarionFinalCertification === "function"
+      ? MarionVoiceGateway.inspectMarionFinalCertification(packet) : { ok: false };
+    const routePrincipalVerified = voiceSessionVerified === true && voiceServerPrincipal.verified === true &&
+      voiceServerPrincipal.sessionVerified === true && voiceServerPrincipal.verifiedBy === "server_middleware" &&
+      ["owner", "admin", "administrator"].includes(voiceServerPrincipal.role) &&
+      typeof voiceServerPrincipal.sessionId === "string" && !!voiceServerPrincipal.sessionId &&
+      typeof voiceServerPrincipal.turnId === "string" && !!voiceServerPrincipal.turnId;
+    const adminVoiceDeliveryAllowed = routePrincipalVerified &&
+      voice.adminVoiceDeliveryAllowed === true && voiceEnvelope.adminVoiceDeliveryAllowed === true &&
+      voiceEnvelope.adminVoiceVerified === true && voiceEnvelope.authorizationState === "authorized";
+    const canonical = packet && packet.finalEnvelope;
+    const routeCertifiedFinal = adminVoiceDeliveryAllowed && routeProof.ok === true && routeProof.contract === "canonical" &&
+      packet.ok === true && packet.final === true && packet.marionFinal === true && packet.canEmit === true &&
+      canonical && canonical.sessionId === voiceServerPrincipal.sessionId &&
+      canonical.meta && canonical.meta.turnId === voiceServerPrincipal.turnId &&
+      packet.meta && packet.meta.turnId === voiceServerPrincipal.turnId &&
+      typeof canonical.reply === "string" && !!canonical.reply.trim() && packet.reply === canonical.reply;
+    const rawPromotedReply = routeCertifiedFinal ? canonical.reply : "";
+    const allowProtectedStatusFinal = false; // retired promotion bypass; retain compatibility field
+    const voiceEchoSuppressed = voice.echoSuppressed === true || voice.upstreamEchoSuppressed === true ||
+      (!!rawPromotedReply && nyxVoiceRouteIsInputEchoReply(rawPromotedReply, packet, body));
+    const promotedSafe = rawPromotedReply ? nyxVoiceRouteSafePublicReply(rawPromotedReply) : "";
+    const routeFinal = Boolean(routeCertifiedFinal && !voiceEchoSuppressed && promotedSafe === rawPromotedReply && !!rawPromotedReply);
+    const reply = routeFinal ? rawPromotedReply : (routePrincipalVerified
+      ? "I heard you, but this voice turn could not complete safely."
+      : "Protected voice delivery requires a verified session.");
+    const voiceReplyPromotionFallback = !routeFinal;
+    const routeSpeakAllowed = routeFinal && voice.speakAllowed === true && voice.finalApproved === true &&
+      voice.finalEnvelopeOnly === true && voice.duplicateSuppressed !== true && voice.replyPromotionFallback !== true &&
+      (voice.voiceMode === "full" || voice.voiceMode === "brief") && voice.spokenText === rawPromotedReply;
+    const spokenText = routeSpeakAllowed ? rawPromotedReply : "";
+    const projectedVoiceMode = routeSpeakAllowed ? voice.voiceMode : "silent";
+    // PHASE4_NYX_ROUTE_BOUND_FINAL_END
     const rawVoiceMode = cleanText(voice.voiceMode || "");
     const voiceSpeechSync = isObj(voice.speechSync) ? voice.speechSync : {};
-    const speechSync = routeSpeakAllowed && isObj(voiceSpeechSync) && voiceSpeechSync.enabled === true
+    const speechSync = routeSpeakAllowed && isObj(voiceSpeechSync) && voiceSpeechSync.enabled === true && voiceSpeechSync.spokenText === spokenText
       ? voiceSpeechSync
       : {
         enabled: false,
@@ -4540,16 +4552,19 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
         transcriptOnly: true
       };
 
-    return res.status(packet && packet.ok === false ? 202 : 200).json({
-      ok: !(packet && packet.ok === false),
-      final: true,
+    return res.status(routeFinal ? 200 : 202).json({
+      ok: routeFinal,
+      final: routeFinal,
+      marionFinal: routeFinal,
+      canEmit: routeFinal,
+      blocked: !routeFinal,
       handled: true,
       reply,
       text: reply,
       message: reply,
       displayReply: reply,
       publicAgent: "Nyx",
-      authority: "Marion",
+      ...(routeFinal ? { authority: "Marion" } : {}),
       inputChannel: "voice",
       source: "voice",
       route: "/api/nyx/voice/transcript",
@@ -4568,8 +4583,8 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
         replyPromotionFallback: voice.replyPromotionFallback === true || voiceReplyPromotionFallback,
         echoSuppressed: voiceEchoSuppressed,
         nonEmptyReplyHardlock: true,
-        finalEnvelopeOnly: voice.finalEnvelopeOnly === true || allowProtectedStatusFinal,
-        finalApproved: voice.finalApproved === true || allowProtectedStatusFinal,
+        finalEnvelopeOnly: routeFinal,
+        finalApproved: routeSpeakAllowed,
         protectedStatusIntent: voice.protectedStatusIntent === true,
         protectedStatusFinalAllowed: allowProtectedStatusFinal,
         duplicateSuppressed: voice.duplicateSuppressed === true,
@@ -4589,7 +4604,7 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
         confidence: Number.isFinite(Number(voiceEnvelope.confidence)) ? Number(voiceEnvelope.confidence) : null,
         authorizationState: cleanText(voiceEnvelope.authorizationState || ""),
         adminOnlyVoiceDelivery: true,
-        adminVoiceVerified: adminVoiceAuth.verified === true,
+        adminVoiceVerified: routePrincipalVerified,
         adminVoiceDeliveryAllowed,
         userIntentHint: cleanText(voiceEnvelope.userIntentHint || ""),
         commandPhrase: cleanText(voiceEnvelope.commandPhrase || ""),
@@ -4610,8 +4625,8 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
         adminVoiceDeliveryAllowed,
         adminOnlyVoiceDeliveryVersion: MARION_ADMIN_ONLY_VOICE_DELIVERY_VERSION,
         nonEmptyReplyHardlock: true,
-        finalEnvelopeOnly: voice.finalEnvelopeOnly === true || allowProtectedStatusFinal,
-        finalApproved: voice.finalApproved === true || allowProtectedStatusFinal,
+        finalEnvelopeOnly: routeFinal,
+        finalApproved: routeSpeakAllowed,
         protectedStatusIntent: voice.protectedStatusIntent === true,
         protectedStatusFinalAllowed: allowProtectedStatusFinal,
         duplicateSuppressed: voice.duplicateSuppressed === true,
@@ -4623,14 +4638,13 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
         speechSyncVersion: cleanText(speechSync.version || voice.speechSyncVersion || ""),
         avatarSpeechState: cleanText(speechSync.avatarSpeechState || speechSync.speechState || ""),
         phase2SpeechSyncPrepared: speechSync.enabled === true,
-        promotionHardlockVersion: "nyx.voiceReplyPromotionHardlock/1.7-phase2-speech-sync",
+        promotionHardlockVersion: "nyx.voiceReplyPromotionHardlock/1.8-phase4-bound-final",
         deploymentParityVersion: NYX_VOICE_DEPLOYMENT_PARITY_VERSION,
         readme: "README.md",
         renderDeployParityRequired: true
       }
     });
   } catch (err) {
-    const message = cleanText(err && (err.message || err) || "voice_transcript_route_failed");
     return res.status(500).json({
       ok: false,
       reply: "Voice transcript routing failed before Marion could finish the turn.",
@@ -4641,7 +4655,7 @@ app.post(NYX_VOICE_TRANSCRIPT_ROUTES, async (req, res) => {
       inputChannel: "voice",
       source: "voice",
       error: "voice_transcript_route_failed",
-      detail: message.slice(0, 160),
+      diagnosticsRedacted: true,
       route: "/api/nyx/voice/transcript",
       version: NYX_VOICE_TRANSCRIPT_ROUTE_VERSION,
       deploymentParityVersion: NYX_VOICE_DEPLOYMENT_PARITY_VERSION,
