@@ -4,8 +4,8 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const f=require(path.resolve(__dirname,'../Data/marion/runtime/marionFinalEnvelope.js'));
 const reply='Improve cash flow by collecting invoices promptly, forecasting weekly cash needs, and controlling unnecessary expenses.';
-const input=(extra={})=>({reply,currentTurnBound:true,semanticAuthority:'marion',turnId:'finance-turn-001',sessionId:'synthetic-only',intent:'business_strategy',domain:'finance',routing:{intent:'business_strategy',domain:'finance',knowledgeDomain:'finance'},meta:{turnId:'finance-turn-001',bridgeVersion:'test-bridge',composerVersion:'test-composer'},diagnostics:{singleContract:true},...extra});
-const build=i=>Promise.resolve(f.createMarionFinalEnvelope(i));
+const input=(extra={})=>({reply,privateAdminConversation:true,marionAdminConversation:true,currentTurnBound:true,semanticAuthority:'marion',turnId:'finance-turn-001',sessionId:'synthetic-only',intent:'business_strategy',domain:'finance',routing:{intent:'business_strategy',domain:'finance',knowledgeDomain:'finance'},meta:{turnId:'finance-turn-001',bridgeVersion:'test-bridge',composerVersion:'test-composer'},diagnostics:{singleContract:true},...extra});
+const build=i=>require('../Data/marion/runtime/privateOperatorBoundaryLock.js').withVerifiedGatewayTurn({verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:'owner',sessionId:'synthetic-only'},'finance-turn-001',()=>Promise.resolve(f.createMarionFinalEnvelope(i)));
 test('legitimate finance reply reaches canonical signed final',async()=>{
   const r=await build(input()); assert.equal(r.ok,true); assert.equal(r.final,true);assert.equal(r.canEmit,true);
   assert.equal(r.finalEnvelope.currentTurnBound,true); assert.equal(r.finalEnvelope.completionStatus.complete,true);
