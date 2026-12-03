@@ -5,13 +5,13 @@ const path = require('node:path');
 const mod = require(path.resolve(__dirname, '../Data/marion/runtime/marionCurrentTurnAuthority.js'));
 const input = { privateAdminConversation: true, sessionId: 'verified-s-1', turnId: 'turn-1', text: 'Inspect the runtime bridge error' };
 const reply = 'Inspect the JavaScript runtime bridge and isolate the failing module.';
-function certified() {
-  return { ok:true,final:true,marionFinal:true,canEmit:true, reply, text:reply,
-    finalEnvelope:{ok:true,final:true,marionFinal:true,canEmit:true,currentTurnBound:true,semanticAuthority:'marion',reply,text:reply,
-      signature:'canonical-signature-placeholder',replySignature:'canonical-reply-hash-placeholder', meta:{turnId:'turn-1'},
-      completionStatus:{complete:true},adaptiveTrustVerification:{allowEmit:true}},
-    payload:{reply}, meta:{turnId:'turn-1'} };
+const f = require('../Data/marion/runtime/marionFinalEnvelope.js');
+const lock = require('../Data/marion/runtime/privateOperatorBoundaryLock.js');
+async function certified() {
+ const packet = await lock.withVerifiedGatewayTurn({verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:'owner',sessionId:input.sessionId},input.turnId,()=>f.createMarionFinalEnvelope({...input,reply,prompt:input.text,currentTurnBound:true,semanticAuthority:'marion',marionAdminConversation:true,domain:'technical',routing:{domain:'technical',intent:'technical_work'}}));
+ assert.equal(packet.ok,true); assert.equal(f.validateReplyContract(packet.finalEnvelope).ok,true); return packet;
 }
+function denied(out) {assert.equal(out.ok,false);assert.equal(out.canEmit,false);assert.equal(out.final,false);assert.equal(out.reply,'');assert.notEqual(out.finalEnvelope?.final,true);}
 test('private Composer draft is never promoted', () => {
  const draft={ok:true,reply:'Draft reply',final:false,marionFinal:false,canEmit:false};
  assert.equal(mod.enforceResult(draft,input),draft);
@@ -24,8 +24,8 @@ test('public Nyx packet is a no-op', () => {
  const packet={ok:true,reply:'Nyx response'};
  assert.equal(mod.enforceResult(packet,{text:'Inspect JavaScript runtime'}),packet);
 });
-test('canonical certified reply stays byte-for-byte unchanged', () => {
- const packet=certified(), out=mod.enforceResult(packet,input);
+test('canonical certified reply stays byte-for-byte unchanged', async () => {
+ const packet=await certified(), out=mod.enforceResult(packet,input);
  assert.equal(out.reply,reply);
  assert.equal(out.finalEnvelope,packet.finalEnvelope);
  assert.equal(out.finalEnvelope.signature,packet.finalEnvelope.signature);
@@ -33,19 +33,18 @@ test('canonical certified reply stays byte-for-byte unchanged', () => {
  assert.equal(out.final,true);
  assert.equal(out.memoryPatch.continuityAnchor.trustedFinal,true);
 });
-test('a mismatched turn is not promoted to certified final', () => {
- const packet=certified(); packet.finalEnvelope.meta.turnId='different-turn';
+test('a mismatched turn is not promoted to certified final', async () => {
+ const packet=await certified(); packet.finalEnvelope.meta.turnId='different-turn';
  const out=mod.enforceResult(packet,input);
- assert.equal(out,packet);
+ denied(out);
 });
-test('an altered signed reply is not silently repaired', () => {
- const packet=certified();packet.text='Different unauthorized alias';
+test('an altered signed reply is not silently repaired', async () => {
+ const packet=await certified();packet.text='Different unauthorized alias';
  const out=mod.enforceResult(packet,input);
- assert.equal(out,packet);
- assert.equal(out.text,'Different unauthorized alias');
+ denied(out); assert.equal(out.text,'');
 });
-test('certified reply semantic mismatch becomes non-emitting with no signature', () => {
- const packet=certified();
+test('certified reply semantic mismatch becomes non-emitting with no signature', async () => {
+ const packet=await certified();
  const expected={...input,text:'Good morning'};
  const out=mod.enforceResult(packet,expected);
  assert.equal(out.ok,false);
@@ -80,4 +79,13 @@ test('nonfinal router result cannot acquire ok from current-turn classifier', ()
  const out=mod.enforceRouterResult(draft,input);
  assert.equal(out.ok,undefined);
  assert.equal(out.routing.domain,'technical');
+});
+
+test('placeholder signature and reply hash never establish authority',async()=>{
+ const packet=await certified();
+ const forged={...packet,finalEnvelope:{...packet.finalEnvelope,signature:'canonical-signature-placeholder',replySignature:'canonical-reply-hash-placeholder'}};
+ denied(mod.enforceResult(forged,input));
+});
+test('genuine certified final cannot cross session boundary',async()=>{
+ const packet=await certified();denied(mod.enforceResult(packet,{...input,sessionId:'another-session'}));
 });
