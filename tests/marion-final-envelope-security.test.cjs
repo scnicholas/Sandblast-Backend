@@ -2,14 +2,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const mod = require(path.join(__dirname, 'marionFinalEnvelope.js'));
+const mod = require(path.join(__dirname, '../Data/marion/runtime/marionFinalEnvelope.js'));
 const reply = 'Three ways to improve cash flow are to send invoices promptly, negotiate payment terms, and monitor spending weekly.';
-const input = () => ({ reply,turnId:'finance-test-turn-1',currentTurnBound:true,semanticAuthority:'marion',routing:{domain:'finance',knowledgeDomain:'finance'} });
-const certified = async () => { const v = await mod.createMarionFinalEnvelope(input()); assert.equal(v.ok,true,JSON.stringify(v.diagnostics?.finalAuthorityTerminalReason)); return v; };
+const input = () => ({ reply,privateAdminConversation:true,marionAdminConversation:true,sessionId:'finance-test-session-1',turnId:'finance-test-turn-1',currentTurnBound:true,semanticAuthority:'marion',routing:{domain:'finance',knowledgeDomain:'finance'} });
+const certified = async () => { const v = await require('../Data/marion/runtime/privateOperatorBoundaryLock.js').withVerifiedGatewayTurn({verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:'owner',sessionId:'finance-test-session-1'},'finance-test-turn-1',()=>mod.createMarionFinalEnvelope(input())); assert.equal(v.ok,true,JSON.stringify(v.diagnostics?.finalAuthorityTerminalReason)); return v; };
 test('valid finance final remains certified and its signed reply is unchanged',async()=>{
   const v=await certified();
   assert.equal(v.final,true);assert.equal(v.marionFinal,true);assert.notEqual(v.canEmit,false);
-  assert.equal(v.reply,v.finalEnvelope.reply);assert.equal(v.speechText,v.reply);
+  assert.equal(v.reply,v.finalEnvelope.reply);assert.equal(v.spokenText,v.reply);
+  const projected=await mod.attachVisibleReplyAliases(v);assert.equal(projected.speechText,v.reply);assert.equal(projected.finalEnvelope.marionFinalSignature,v.finalEnvelope.marionFinalSignature);
   assert.equal(v.replySignature,v.finalEnvelope.replySignature);
   assert.equal(mod.validateReplyContract(v.finalEnvelope).ok,true);
 });
