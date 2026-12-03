@@ -8,6 +8,7 @@ const turnId = 'isolated-contract-finance-001';
 function candidate(override = {}) {
   return {
     reply: REPLY,
+    privateAdminConversation:true,marionAdminConversation:true,
     currentTurnBound: true,
     semanticAuthority: 'marion',
     turnId,
@@ -20,7 +21,7 @@ function candidate(override = {}) {
   };
 }
 async function final(input = candidate()) {
-  return await finalizer.createMarionFinalEnvelope(input);
+  return await require('../Data/marion/runtime/privateOperatorBoundaryLock.js').withVerifiedGatewayTurn({verified:true,sessionVerified:true,verifiedBy:'server_middleware',role:'owner',sessionId:'synthetic-local-only'},turnId,()=>finalizer.createMarionFinalEnvelope(input));
 }
 function validate(packet) {
   return finalizer.validateReplyContract(packet.finalEnvelope);
@@ -83,4 +84,9 @@ test('contract rejects modifications to a signed reply hash', async () => {
 test('final transport output is JSON-safe', async () => {
   const out = await final();
   assert.equal(typeof JSON.stringify(out), 'string');
+});
+
+test('private flags without server scope cannot certify the same positive fixture',async()=>{
+ const out=await finalizer.createMarionFinalEnvelope(candidate());
+ assert.equal(out.ok,false);assert.equal(out.canEmit,false);assert.notEqual(out.marionFinal,true);
 });
