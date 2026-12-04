@@ -1,10 +1,10 @@
 "use strict";
 const assert = require("assert");
-const loopGuard = require("./marionLoopGuard.js");
-const stateSpine = require("./stateSpine.js");
-const memory = require("./guardian.memory.bridge.js");
-const audit = require("./guardian.audit.logger.js");
-const registry = require("./guardian.identity.registry.json");
+const loopGuard = require("../Data/marion/runtime/marionLoopGuard.js");
+const stateSpine = require("../Utils/stateSpine.js");
+const memory = require("../src/memory/guardian.memory.bridge.js");
+const audit = require("../src/audit/guardian.audit.logger.js");
+const registry = require("../src/registry/guardian.identity.registry.json");
 
 assert.strictEqual(typeof loopGuard.evaluateLoop, "function");
 assert.strictEqual(typeof loopGuard.normalizeProtectiveEscalationCarry, "function");
