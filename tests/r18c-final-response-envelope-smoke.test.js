@@ -2,10 +2,10 @@
 "use strict";
 const assert = require("assert");
 const envelope = require("../Data/marion/runtime/marionFinalEnvelope.js");
-const adapter = require("../adapters/guardian.response.adapter.js");
-const memory = require("../memory/guardian.memory.bridge.js");
-const audit = require("../audit/guardian.audit.logger.js");
-const contract = require("../Data/marion/runtime/marion.runtime.contract.json");
+const adapter = require("../src/adapters/guardian.response.adapter.js");
+const memory = require("../src/memory/guardian.memory.bridge.js");
+const audit = require("../src/audit/guardian.audit.logger.js");
+const contract = require("../src/contracts/marion.runtime.contract.json");
 
 assert.ok(envelope.MARION_R18C_FINAL_RESPONSE_ENVELOPE_VERSION, "final envelope R18C integration export missing");
 assert.ok(adapter.MARION_R18C_FINAL_RESPONSE_ENVELOPE_VERSION, "adapter R18C integration export missing");
