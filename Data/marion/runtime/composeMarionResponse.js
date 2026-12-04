@@ -3925,7 +3925,21 @@ function priority9IJApplyPacket(packet,reply,prompt,source,lane){var out=(packet
 function priority9IJShouldForceText(prompt,source,reply){var lane=priority9IJSequencedLaneFor(prompt,source,reply);return lane||"";}
 
 function priority9IJComposerPrompt(routed,input){var r=priority9IJObj(routed),i=priority9IJObj(input),rn=priority9IJObj(r.normalized),inm=priority9IJObj(i.normalized),rp=priority9IJObj(r.payload),ip=priority9IJObj(i.payload);return priority9IJStr(r.prompt||r.text||r.userText||r.message||rn.prompt||rn.text||rn.userText||rp.prompt||rp.text||i.prompt||i.text||i.userText||i.message||inm.prompt||inm.text||inm.userText||ip.prompt||ip.text||"");}
-function priority9IJComposerDisciplinePacket(packet,routed,input){var prompt=priority9IJComposerPrompt(routed,input);var source=[prompt,priority9IJCollect(routed),priority9IJCollect(input),priority9IJCollect(packet)].join(" ");var reply=priority9IJReadReply(packet);var lane=priority9IJShouldForceText(prompt,source,reply);if(!lane)return packet;return priority9IJApplyPacket(packet,lane==="9j"?priority9JReplyFor(prompt,source):priority9IReplyFor(prompt,source),prompt,source,lane);}
+// Stage 5: the operational text helpers are draft-only; certification and denial remain canonical.
+function priority9IJProtectedDraft(packet){
+  if(!packet||typeof packet!=="object")return false;
+  const lock=require("./privateOperatorBoundaryLock.js");
+  if(lock.isDeniedPacket(packet)||lock.isSignedPacket(packet))return true;
+  const seen=new WeakSet();
+  function walk(node,depth){
+    if(!node||typeof node!=="object"||Array.isArray(node)||seen.has(node)||depth>6)return false;
+    seen.add(node);
+    if(node.final===true||node.marionFinal===true||node.currentTurnBound===true||node.emit===false||node.awaitingMarion===true||node.recoverySuggested===true||typeof node.replySignature==="string"||typeof node.finalSignature==="string")return true;
+    return ["payload","finalEnvelope","result","packet","data","envelope","response"].some(k=>walk(node[k],depth+1));
+  }
+  return walk(packet,0);
+}
+function priority9IJComposerDisciplinePacket(packet,routed,input){if(priority9IJProtectedDraft(packet))return packet;var prompt=priority9IJComposerPrompt(routed,input);var source=[prompt,priority9IJCollect(routed),priority9IJCollect(input),priority9IJCollect(packet)].join(" ");var reply=priority9IJReadReply(packet);var lane=priority9IJShouldForceText(prompt,source,reply);if(!lane)return packet;return priority9IJApplyPacket(packet,lane==="9j"?priority9JReplyFor(prompt,source):priority9IReplyFor(prompt,source),prompt,source,lane);}
 var __priority9IJOriginalComposeMarionResponse=typeof composeMarionResponse==="function"?composeMarionResponse:null;
 if(__priority9IJOriginalComposeMarionResponse){composeMarionResponse=function priority9IJComposeMarionResponse(routed={},input={}){var out=__priority9IJOriginalComposeMarionResponse(routed,input);if(out&&typeof out.then==="function")return out.then(function(v){return priority9IJComposerDisciplinePacket(v,routed,input);});return priority9IJComposerDisciplinePacket(out,routed,input);};module.exports.composeMarionResponse=composeMarionResponse;module.exports.default=composeMarionResponse;}
 var __priority9IJOriginalRun=typeof run==="function"?run:null;
@@ -5613,8 +5627,8 @@ function marionR4WrapFunction(fn, name, forceString) {
   return wrapped;
 }
 try {
-  if (typeof priority9IReplyFor === "function" && !priority9IReplyFor.__marionPersonalityGreetingR4Patched) priority9IReplyFor = marionR4WrapFunction(priority9IReplyFor, "priority9IReplyFor", true);
-  if (typeof priority9IJReadReply === "function" && !priority9IJReadReply.__marionPersonalityGreetingR4Patched) priority9IJReadReply = marionR4WrapFunction(priority9IJReadReply, "priority9IJReadReply", true);
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
   if (typeof attachVisibleReplyAliases === "function" && !attachVisibleReplyAliases.__marionPersonalityGreetingR4Patched) attachVisibleReplyAliases = marionR4WrapFunction(attachVisibleReplyAliases, "attachVisibleReplyAliases", false);
   if (typeof createMarionFinalEnvelope === "function" && !createMarionFinalEnvelope.__marionPersonalityGreetingR4Patched) createMarionFinalEnvelope = marionR4WrapFunction(createMarionFinalEnvelope, "createMarionFinalEnvelope", false);
   if (typeof marionAdminConversationSafeReply === "function" && !marionAdminConversationSafeReply.__marionPersonalityGreetingR4Patched) marionAdminConversationSafeReply = marionR4WrapFunction(marionAdminConversationSafeReply, "marionAdminConversationSafeReply", true);
@@ -5886,8 +5900,8 @@ try {
   if (typeof marionR4Fallback === "function") marionR4Fallback = function marionR5ReplacesR4Fallback(prompt, reply) { return marionR5Fallback(reply || prompt); };
   if (typeof marionR4SocialReply === "function") marionR4SocialReply = marionR5SocialReply;
   if (typeof marionR4ShapeReply === "function" && !marionR4ShapeReply.__marionPersonalitySocialCheckinR5Patched) marionR4ShapeReply = marionR5WrapFunction(marionR4ShapeReply, "marionR4ShapeReply", true);
-  if (typeof priority9IReplyFor === "function" && !priority9IReplyFor.__marionPersonalitySocialCheckinR5Patched) priority9IReplyFor = marionR5WrapFunction(priority9IReplyFor, "priority9IReplyFor", true);
-  if (typeof priority9IJReadReply === "function" && !priority9IJReadReply.__marionPersonalitySocialCheckinR5Patched) priority9IJReadReply = marionR5WrapFunction(priority9IJReadReply, "priority9IJReadReply", true);
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
   if (typeof attachVisibleReplyAliases === "function" && !attachVisibleReplyAliases.__marionPersonalitySocialCheckinR5Patched) attachVisibleReplyAliases = marionR5WrapFunction(attachVisibleReplyAliases, "attachVisibleReplyAliases", false);
   if (typeof createMarionFinalEnvelope === "function" && !createMarionFinalEnvelope.__marionPersonalitySocialCheckinR5Patched) createMarionFinalEnvelope = marionR5WrapFunction(createMarionFinalEnvelope, "createMarionFinalEnvelope", false);
   if (typeof marionAdminConversationSafeReply === "function" && !marionAdminConversationSafeReply.__marionPersonalitySocialCheckinR5Patched) marionAdminConversationSafeReply = marionR5WrapFunction(marionAdminConversationSafeReply, "marionAdminConversationSafeReply", true);
