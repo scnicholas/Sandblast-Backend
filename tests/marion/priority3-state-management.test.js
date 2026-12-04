@@ -1,4 +1,25 @@
 "use strict";
+// Phase 6B: native node:test registration; exact legacy matcher semantics used below.
+const { describe, test } = require('node:test');
+const check = require('node:assert/strict');
+function expect(actual) {
+  function matchers(negated) {
+    function verify(condition, label) { check.ok(negated ? !condition : condition, label); }
+    return {
+      toBe(expected) { verify(Object.is(actual, expected), 'toBe'); },
+      toBeTruthy() { verify(Boolean(actual), 'toBeTruthy'); },
+      toBeGreaterThan(expected) { verify(actual > expected, 'toBeGreaterThan'); },
+      toBeGreaterThanOrEqual(expected) { verify(actual >= expected, 'toBeGreaterThanOrEqual'); },
+      toBeLessThanOrEqual(expected) { verify(actual <= expected, 'toBeLessThanOrEqual'); },
+      toMatch(expected) { check.equal(typeof actual, 'string'); verify(expected instanceof RegExp ? expected.test(actual) : actual.includes(expected), 'toMatch'); },
+      toContain(expected) { verify(typeof actual === 'string' || Array.isArray(actual) ? actual.includes(expected) : false, 'toContain'); },
+      toEqual(expected) { if (expected === String) verify(typeof actual === 'string' || actual instanceof String, 'expect.any(String)'); else if (negated) check.notDeepStrictEqual(actual, expected); else check.deepStrictEqual(actual, expected); }
+    };
+  }
+  return { ...matchers(false), not: matchers(true) };
+}
+expect.any = type => { check.equal(type, String, 'unsupported asymmetric matcher'); return type; };
+
 
 const fs = require("fs");
 const path = require("path");
@@ -52,20 +73,19 @@ describe("Priority 3 — state management, memory, audit, and identity", () => {
   ]);
   const stateSpine = loadModule([
     "Utils/stateSpine.js",
-    "Data/marion/runtime/stateSpine.js",
+    "Utils/stateSpine.js",
     "stateSpine.js"
   ]);
   const memoryBridge = loadModule([
-    "Data/marion/runtime/guardian.memory.bridge.js",
+    "src/memory/guardian.memory.bridge.js",
     "guardian.memory.bridge.js"
   ]);
   const auditLogger = loadModule([
-    "Data/marion/runtime/guardian.audit.logger.js",
+    "src/audit/guardian.audit.logger.js",
     "guardian.audit.logger.js"
   ]);
   const identityRegistry = loadJson([
-    "Data/marion/runtime/guardian.identity.registry.json",
-    "guardian.identity.registry.json"
+    "src/registry/guardian.identity.registry.json"
   ]);
 
   test("Priority-3 files expose CommonJS-compatible runtime functions", () => {
