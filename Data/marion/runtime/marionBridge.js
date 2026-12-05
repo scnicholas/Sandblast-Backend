@@ -650,16 +650,16 @@ function validateComposeResult(contract={}){
   if(!Object.keys(src).length)issues.push("compose_contract_missing");
   if(src.ok===false)issues.push("compose_not_ok");
   if(src.requiresRetry===true||src.recoverySuggested===true||src.awaitingMarion===true)issues.push("compose_not_complete");
-  if(src.canEmit===false||src.blocked===true)issues.push("compose_emit_blocked");
+  if(src.canEmit===false||src.emit===false||src.blocked===true||src.suppressUserFacingReply===true)issues.push("compose_emit_blocked");
   // A nested envelope is never independent proof of completion. In particular,
   // a stale rejected/awaiting envelope must not be promoted by outer aliases.
   const nested=safeObj(src.finalEnvelope), nestedPayload=safeObj(src.payload);
   if(src.finalEnvelope && (nested.ok===false || nested.final===false ||
-      nested.marionFinal===false || nested.canEmit===false || nested.blocked===true ||
+      nested.marionFinal===false || nested.canEmit===false || nested.emit===false || nested.suppressUserFacingReply===true || nested.blocked===true ||
       nested.requiresRetry===true || nested.awaitingMarion===true ||
       nested.recoverySuggested===true)) issues.push("compose_nested_envelope_rejected");
-  if(src.payload && (nestedPayload.blocked===true || nestedPayload.requiresRetry===true ||
-      nestedPayload.awaitingMarion===true || nestedPayload.canEmit===false))
+  if(src.payload && (nestedPayload.ok===false || nestedPayload.blocked===true || nestedPayload.requiresRetry===true ||
+      nestedPayload.awaitingMarion===true || nestedPayload.recoverySuggested===true || nestedPayload.canEmit===false || nestedPayload.emit===false || nestedPayload.suppressUserFacingReply===true))
     issues.push("compose_nested_payload_blocked");
   if(completion.complete===false)issues.push("compose_completion_incomplete");
   if(trust.allowEmit===false)issues.push("compose_trust_denied");
@@ -3566,8 +3566,9 @@ function classifyRound3CognitiveResilience(prompt=""){
     const bound=bool(x.currentTurnBound)||bool(f.currentTurnBound)||bool(m.currentTurnBound);
     const semantic=T(x.semanticAuthority||f.semanticAuthority||m.semanticAuthority).toLowerCase();
     if(!reply||!final||!marionFinal||!bound||semantic!=="marion")return false;
-    if(x.ok===false||x.blocked===true||p.blocked===true||f.blocked===true)return false;
+    if(x.ok===false||p.ok===false||f.ok===false||x.blocked===true||p.blocked===true||f.blocked===true)return false;
     if(x.awaitingMarion===true||p.awaitingMarion===true||f.awaitingMarion===true)return false;
+    if(x.requiresRetry===true||p.requiresRetry===true||f.requiresRetry===true||x.recoverySuggested===true||p.recoverySuggested===true||f.recoverySuggested===true)return false;
     if(x.suppressUserFacingReply===true||p.suppressUserFacingReply===true||f.suppressUserFacingReply===true)return false;
     if(x.canEmit===false||p.canEmit===false||f.canEmit===false||x.emit===false||p.emit===false||f.emit===false)return false;
     return true;
@@ -3867,3 +3868,20 @@ Object.assign(module.exports._internal, {
   resolvePhaseAnchor: require('./phaseAnchorResolver.js').resolvePhaseAnchor,
   buildPhaseAnchorInstruction: require('./phaseAnchorResolver.js').buildPhaseAnchorPrompt
 });
+
+// Stage 6: legacy progression preview is a draft-only compatibility accessor.
+// It is deliberately not installed as a Bridge processing/finalization wrapper.
+module.exports._internal.priority9IJBridgeDisciplinePacket = function previewOperationalDraft(packet, input={}) {
+  const lock=require("./privateOperatorBoundaryLock.js");
+  if(!packet||typeof packet!=="object"||Array.isArray(packet)||lock.isDeniedPacket(packet)||lock.isSignedPacket(packet)||packet.final===true||packet.marionFinal===true||packet.currentTurnBound===true)return packet;
+  // Do not accept terminal or nested candidates through this historical preview API.
+  if(["finalEnvelope","payload","result","packet","data","envelope","response","replySignature","finalSignature","marionFinalSignature","signature"].some(k=>Object.prototype.hasOwnProperty.call(packet,k)))return packet;
+  if(packet.emit===false||packet.awaitingMarion===true||lock.hasPublicSurfaceMarkers(input))return packet;
+  const composer=require("./composeMarionResponse.js");
+  const fn=composer._internal&&composer._internal.priority9IJComposerDisciplinePacket;
+  if(typeof fn!=="function")return packet;
+  const draft=fn({reply:typeof packet.reply==="string"?packet.reply:""},input,input);
+  if(!draft||typeof draft.reply!=="string"||!draft.reply||draft.reply===packet.reply)return packet;
+  // Do not transport legacy aliases, state mutations, or certification metadata.
+  return {reply:draft.reply,final:false,marionFinal:false,canEmit:false,emit:false,advisoryOnly:true};
+};
