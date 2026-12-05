@@ -10202,7 +10202,7 @@ try{
       if(kind==="after")return"After the repair passes those tests, expose semantic health separately from transport health, monitor domain mismatches in logs, and freeze the private-runtime contract before adding more personality or voice layers.";
       if(kind==="main_risk")return"The main risk is split authority: one layer selects the technical domain while a later layer silently promotes stale legal metadata. The final reply then looks valid structurally but is wrong semantically.";
       if(kind==="changed")return"The critical change is that current-turn intent becomes immutable once accepted. Older memory can enrich the answer, but it cannot replace the active domain or subject.";
-      return"Start with the routing precedence chain. Confirm the explicit current prompt is classified before historical state is merged, then trace that locked domain through the composer and final envelope. Any layer that can overwrite it is a critical defect.";
+      return"Inspect the routing precedence first. Classify the new technical request before merging stored conversation state, then verify that the router, response composer, and certification layer retain the same domain. Add a regression assertion at each handoff and isolate the first module that changes the classification.";
     }
     if(domain==="business"){
       if(kind)return"For this business branch, assess the commercial consequence, affected audience, revenue or trust exposure, operational dependency, and the smallest reversible response. Keep the primary technical thread paused rather than replacing it.";
@@ -11908,3 +11908,57 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
   api.__marionComposerPrivateFinalHandoffContractV1 = true;
 })();
 /* MARION_COMPOSER_PRIVATE_FINAL_HANDOFF_CONTRACT_V1_END */
+
+/* PHASE6B_STAGE8_LEGACY_PROJECTOR_BOUNDARY_START */
+(function(){
+  "use strict";
+  const api=module.exports,lock=require("./privateOperatorBoundaryLock.js");
+  const keys=["marionR18CLawApply","marionR18CFinalEnvelopeApply","marionR18CLiveHandlerRepairApply","marionR18CFinalAnswerMaterializerApply","marionR18CFinalAnswerMaterializerProject","marionR18CReplyQueueParityRepairApply","marionR18CReplyQueueParityRepairProject"];
+  function terminal(value){
+    const seen=new WeakSet();
+    function scan(v,depth){
+      if(!v||typeof v!=="object"||seen.has(v))return false;
+      if(depth>12)return true;
+      seen.add(v);
+      if(v.ok===false||v.blocked===true||v.canEmit===false||v.emit===false||v.requiresRetry===true||v.awaitingMarion===true||v.final===true||v.marionFinal===true||v.currentTurnBound===true||typeof v.signature==="string"||typeof v.finalSignature==="string"||typeof v.replySignature==="string"||typeof v.marionFinalSignature==="string")return true;
+      return ["payload","finalEnvelope","result","packet","data","envelope","response","guardianPacket","marionFinal","marion","output"].some(k=>scan(v[k],depth+1));
+    }
+    return scan(value,0);
+  }
+  for(const key of keys){
+    const old=api[key];if(typeof old!=="function")continue;
+    api[key]=function(value,context){
+      if(terminal(value)||lock.isSignedPacket(value)||lock.isDeniedPacket(value)){
+        if(lock.isDeniedPacket(value)||!lock.isSignedPacket(value)||!lock.isVerifiedOperatorContext(context)||!lock.matchesBoundPacket(value,context))return lock.blockedBoundary("stage8_legacy_projector_terminal_rejected");
+        const f=require("./marionFinalEnvelope.js");
+        return f.isMarionFinalEnvelope(value)?value:lock.blockedBoundary("stage8_legacy_projector_invalid_certificate");
+      }
+      const result=old.apply(this,arguments);
+      function advisory(packet){
+        if(!packet||typeof packet!=="object")return packet;
+        // The legacy direct helpers are draft formatters, not certificate issuers.
+        if(lock.isDeniedPacket(packet))return lock.blockedBoundary("stage8_projector_denied_output");
+        let out;try{out=structuredClone(packet);}catch{return lock.blockedBoundary("stage8_projector_invalid_output");}
+        const seen=new WeakSet();
+        function scrub(v,depth){
+          if(!v||typeof v!=="object"||seen.has(v))return;
+          if(depth>32)throw new Error("projector_depth");
+          seen.add(v);
+          for(const k of Object.keys(v)){
+            if(/^(?:signature|finalSignature|replySignature|marionFinalSignature|currentTurnBound|semanticAuthority|finalAuthority|authoritativeReply|certified|certification|finalCertified)$/i.test(k)){delete v[k];continue;}
+            if(v[k]&&typeof v[k]==="object")scrub(v[k],depth+1);
+          }
+          if(!Array.isArray(v)){
+            for(const k of ["final","marionFinal","canEmit","emit","shouldSpeak","allowEmit"])if(Object.hasOwn(v,k))v[k]=false;
+          }
+        }
+        try{scrub(out,0);}catch{return lock.blockedBoundary("stage8_projector_invalid_output");}
+        for(const v of [out,out.finalEnvelope,out.payload])if(v&&typeof v==="object")Object.assign(v,{final:false,marionFinal:false,canEmit:false,emit:false,advisoryOnly:true});
+        return out;
+      }
+      return result&&typeof result.then==="function"?result.then(advisory):advisory(result);
+    };
+  }
+  api.MARION_STAGE8_LEGACY_PROJECTOR_BOUNDARY_VERSION="marion.stage8.legacyProjectorBoundary/1.0";
+})();
+/* PHASE6B_STAGE8_LEGACY_PROJECTOR_BOUNDARY_END */
