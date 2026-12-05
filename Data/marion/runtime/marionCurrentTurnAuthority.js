@@ -963,13 +963,16 @@ function enforceResult(result, input) {
     return clear;
   }
   // Attach continuation state *only* to an already certified answer, never
-  // change the signed reply, envelope, flags, or existing state patches.
+  // change the signed reply, envelope or flags. Preserve unrelated state fields.
   const out = { ...result };
-  const patch = {};
+  // Stage 7: derive carry from the certified reply, not an empty projection.
+  // Canonical continuity fields outrank stale upstream patch fields; unrelated
+  // upstream metadata is preserved. No signed surface or envelope is changed.
+  const patch = { reply: result.finalEnvelope.reply };
   projectContinuityFields(patch, input, desired, current, anchor);
-  out.memoryPatch = { ...patch.memoryPatch, ...(isObj(result.memoryPatch) ? result.memoryPatch : {}) };
-  out.sessionPatch = { ...patch.sessionPatch, ...(isObj(result.sessionPatch) ? result.sessionPatch : {}) };
-  out.stateSpinePatch = { ...patch.stateSpinePatch, ...(isObj(result.stateSpinePatch) ? result.stateSpinePatch : {}) };
+  out.memoryPatch = { ...(isObj(result.memoryPatch) ? result.memoryPatch : {}), ...patch.memoryPatch };
+  out.sessionPatch = { ...(isObj(result.sessionPatch) ? result.sessionPatch : {}), ...patch.sessionPatch };
+  out.stateSpinePatch = { ...(isObj(result.stateSpinePatch) ? result.stateSpinePatch : {}), ...patch.stateSpinePatch };
   out.continuityAnchor = patch.continuityAnchor;
   out.immediateContinuation = patch.immediateContinuation;
   return out;
