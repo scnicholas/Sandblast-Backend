@@ -1646,3 +1646,83 @@ module.exports = {
   api.sanitizeRuntimePacket=sanitizeRuntimePacket;
 })();
 /* PHASE6B_STAGE5_GUARDIAN_ADAPTER_PROJECTION_END */
+
+/* PHASE6B_STAGE8_LEGACY_PROJECTOR_BOUNDARY_START */
+(function(){
+  "use strict";
+  const api=module.exports,lock=require("../../Data/marion/runtime/privateOperatorBoundaryLock.js");
+  const keys=["marionR18CLawApply","marionR18CFinalEnvelopeApply","marionR18CLiveHandlerRepairApply","marionR18CFinalAnswerMaterializerApply","marionR18CFinalAnswerMaterializerProject","marionR18CReplyQueueParityRepairApply","marionR18CReplyQueueParityRepairProject"];
+  function terminal(value){
+    const seen=new WeakSet();
+    function scan(v,depth){
+      if(!v||typeof v!=="object"||seen.has(v))return false;
+      if(depth>12)return true;
+      seen.add(v);
+      if(v.ok===false||v.blocked===true||v.canEmit===false||v.emit===false||v.requiresRetry===true||v.awaitingMarion===true||v.final===true||v.marionFinal===true||v.currentTurnBound===true||typeof v.signature==="string"||typeof v.finalSignature==="string"||typeof v.replySignature==="string"||typeof v.marionFinalSignature==="string")return true;
+      return ["payload","finalEnvelope","result","packet","data","envelope","response","guardianPacket","marionFinal","marion","output"].some(k=>scan(v[k],depth+1));
+    }
+    return scan(value,0);
+  }
+  for(const key of keys){
+    const old=api[key];if(typeof old!=="function")continue;
+    api[key]=function(value,context){
+      if(terminal(value)||lock.isSignedPacket(value)||lock.isDeniedPacket(value)){
+        if(lock.isDeniedPacket(value)||!lock.isSignedPacket(value)||!lock.isVerifiedOperatorContext(context)||!lock.matchesBoundPacket(value,context))return lock.blockedBoundary("stage8_legacy_projector_terminal_rejected");
+        const f=require("../../Data/marion/runtime/marionFinalEnvelope.js");
+        return f.isMarionFinalEnvelope(value)?value:lock.blockedBoundary("stage8_legacy_projector_invalid_certificate");
+      }
+      const result=old.apply(this,arguments);
+      function advisory(packet){
+        if(!packet||typeof packet!=="object")return packet;
+        // The legacy direct helpers are draft formatters, not certificate issuers.
+        if(lock.isDeniedPacket(packet))return lock.blockedBoundary("stage8_projector_denied_output");
+        let out;try{out=structuredClone(packet);}catch{return lock.blockedBoundary("stage8_projector_invalid_output");}
+        const seen=new WeakSet();
+        function scrub(v,depth){
+          if(!v||typeof v!=="object"||seen.has(v))return;
+          if(depth>32)throw new Error("projector_depth");
+          seen.add(v);
+          for(const k of Object.keys(v)){
+            if(/^(?:signature|finalSignature|replySignature|marionFinalSignature|currentTurnBound|semanticAuthority|finalAuthority|authoritativeReply|certified|certification|finalCertified)$/i.test(k)){delete v[k];continue;}
+            if(v[k]&&typeof v[k]==="object")scrub(v[k],depth+1);
+          }
+          if(!Array.isArray(v)){
+            for(const k of ["final","marionFinal","canEmit","emit","shouldSpeak","allowEmit"])if(Object.hasOwn(v,k))v[k]=false;
+          }
+        }
+        try{scrub(out,0);}catch{return lock.blockedBoundary("stage8_projector_invalid_output");}
+        for(const v of [out,out.finalEnvelope,out.payload])if(v&&typeof v==="object")Object.assign(v,{final:false,marionFinal:false,canEmit:false,emit:false,advisoryOnly:true});
+        return out;
+      }
+      return result&&typeof result.then==="function"?result.then(advisory):advisory(result);
+    };
+  }
+  api.MARION_STAGE8_LEGACY_PROJECTOR_BOUNDARY_VERSION="marion.stage8.legacyProjectorBoundary/1.0";
+})();
+/* PHASE6B_STAGE8_LEGACY_PROJECTOR_BOUNDARY_END */
+
+
+/* PHASE6B_STAGE9_DIRECT_LEGACY_DENIAL_GUARD */
+(function(){
+  "use strict";
+  const api=module.exports,lock=require("../../Data/marion/runtime/privateOperatorBoundaryLock.js");
+  const keys=["marionR18CLawApply","marionR18CFinalEnvelopeApply","marionR18CLiveHandlerRepairApply","marionR18CFinalAnswerMaterializerApply","marionR18CFinalAnswerMaterializerProject","marionR18CReplyQueueParityRepairApply","marionR18CReplyQueueParityRepairProject","marionR18CActivePathCohesionApply"];
+  function denied(value){
+    const seen=new WeakSet();let nodes=0;
+    function scan(v,depth){
+      if(!v||typeof v!=="object"||seen.has(v))return false;
+      if(depth>32||++nodes>4096)return true;
+      seen.add(v);
+      if(v.ok===false||v.canEmit===false||v.emit===false||v.blocked===true||v.requiresRetry===true||v.awaitingMarion===true||v.recoveryRequired===true)return true;
+      return ["payload","finalEnvelope","result","packet","data","envelope","response","guardianPacket","marionFinal","marion","output"].some(k=>scan(v[k],depth+1));
+    }
+    return scan(value,0)||lock.isDeniedPacket(value);
+  }
+  for(const key of keys){
+    const original=api[key];if(typeof original!=="function")continue;
+    api[key]=function(value){
+      if(denied(value))return lock.blockedBoundary("stage9_legacy_denial_preserved");
+      return original.apply(this,arguments);
+    };
+  }
+})();
