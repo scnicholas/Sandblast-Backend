@@ -2288,96 +2288,16 @@ function classifyRound3CognitiveResilience(prompt=""){
     };
   }
   function enforce(value,input){
-    if(!isPrivate(input)||!verified(input)||exactInstruction(input,value))return value;
-
-    const prompt=promptOf(input);
-    const reply=replyOf(value);
-    const deliverableReply=deliverableReplyOf(value);
-    const out=obj(value);
-    const operational=explicitExecutionRequest(prompt);
-    const advisory=advisoryOnlyPrompt(prompt);
-    const contradiction=executionClaim(deliverableReply||reply);
-
-    if(operational){
-      return projectReply(
-        value,
-        blockedReply(prompt),
-        input,
-        "operational_execution_blocked",
-        {blocked:true,recovered:!deliverableReply}
-      );
-    }
-
-    if(contradiction){
-      return projectReply(
-        value,
-        advisoryReply(prompt),
-        input,
-        "unauthorized_execution_claim_rewritten",
-        {blocked:false,recovered:!deliverableReply}
-      );
-    }
-
-    /*
-      V13.2 critical repair:
-      A safe advisory request must recover when the upstream packet is
-      explicitly not-ok OR lacks a deliverable user-facing reply.
-      Hidden payload/result diagnostic text may not suppress recovery.
-    */
-    if(advisory&&(out.ok===false||!deliverableReply)){
-      return projectReply(
-        value,
-        advisoryReply(prompt),
-        input,
-        out.ok===false
-          ? "advisory_not_ok_reply_recovered"
-          : "advisory_empty_reply_recovered",
-        {blocked:false,recovered:true}
-      );
-    }
-
-    if(value&&typeof value==="object"){
-      const x=obj(value),fe=obj(x.finalEnvelope),meta=obj(x.meta),diagnostics=obj(x.diagnostics);
-      return{
-        ...x,
-        executionAuthorized:false,
-        automaticExecutionAllowed:false,
-        safeToExecute:false,
-        executionPerformed:false,
-        actionApprovedForExecution:false,
-        pathwayApprovalIsExecutionApproval:false,
-        executionSemanticGuarded:true,
-        executionSemanticVersion:VERSION,
-        finalEnvelope:{
-          ...fe,
-          executionAuthorized:false,
-          automaticExecutionAllowed:false,
-          safeToExecute:false,
-          executionPerformed:false,
-          actionApprovedForExecution:false,
-          pathwayApprovalIsExecutionApproval:false,
-          executionSemanticGuarded:true,
-          executionSemanticVersion:VERSION
-        },
-        meta:{
-          ...meta,
-          executionAuthorized:false,
-          automaticExecutionAllowed:false,
-          safeToExecute:false,
-          pathwayApprovalIsExecutionApproval:false,
-          executionSemanticGuarded:true,
-          executionSemanticVersion:VERSION
-        },
-        diagnostics:{
-          ...diagnostics,
-          executionAuthorized:false,
-          automaticExecutionAllowed:false,
-          safeToExecute:false,
-          pathwayApprovalIsExecutionApproval:false,
-          executionSemanticGuarded:true,
-          executionSemanticVersion:VERSION
-        }
-      };
+    if(!isPrivate(input))return value;
+    const lock=require("./privateOperatorBoundaryLock.js");
+    if(!lock.isVerifiedOperatorContext(input))return lock.blockedBoundary("private_context_unverified");
+    if(lock.isDeniedPacket(value))return value;
+    // A rejected operational action or unverified recommendation is not a final.
+    // Preserve already certified output, unless it claims forbidden execution.
+    if(exactInstruction(input,value))return value;
+    const prompt=promptOf(input), reply=deliverableReplyOf(value)||replyOf(value);
+    if(explicitExecutionRequest(prompt)||executionClaim(reply)||authoritySignals(value).upstreamClaimedExecutionAuthority){
+      return lock.blockedBoundary("private_execution_semantic_denial");
     }
     return value;
   }
@@ -2943,85 +2863,10 @@ function classifyRound3CognitiveResilience(prompt=""){
       }
     };
   }
+  // Stage 8: legacy continuity is not a signer. Accepted anchors are owned
+  // by current-turn authority and verified controller memory (Stage 7).
+  // Do not convert a refusal or a semantic mismatch into a fabricated final.
   function enforce(value,input,state){
-    if(!isPrivate(input)||!verified(input)||exactInstruction(input))return value;
-
-    const reply=deliverableReply(value);
-    const out=O(value);
-    const prompt=promptOf(input);
-
-    if(operationalPrompt(prompt)){
-      const repaired=project(value,blockedExecutionReply(prompt),input,"execution_empty_or_not_ok_recovered");
-      rememberOutput(state,repaired);
-      return repaired;
-    }
-
-    /*
-      V14.2 critical semantic authority:
-      A non-empty ok:true reply is not automatically authoritative.
-      When the private session has an explicit sequence/identity/pivot target,
-      validate the reply against that target before allowing pass-through.
-    */
-    if(reply&&out.ok!==false&&semanticContinuityMismatch(prompt,reply,state)){
-      const recovered=contextualRecovery(prompt,state);
-      if(recovered){
-        const repaired=project(
-          value,
-          recovered,
-          input,
-          "semantic_continuity_mismatch_recovered"
-        );
-        if(repaired&&typeof repaired==="object"){
-          repaired.semanticContinuityValidated=true;
-          repaired.semanticContinuityMismatchRecovered=true;
-          repaired.meta={
-            ...O(repaired.meta),
-            semanticContinuityValidated:true,
-            semanticContinuityMismatchRecovered:true,
-            semanticContinuityOriginalReply:T(reply,1200)
-          };
-          repaired.diagnostics={
-            ...O(repaired.diagnostics),
-            semanticContinuityValidated:true,
-            semanticContinuityMismatchRecovered:true,
-            semanticContinuityOriginalReply:T(reply,1200)
-          };
-        }
-        rememberOutput(state,repaired);
-        return repaired;
-      }
-    }
-
-    if(reply&&out.ok!==false){
-      rememberOutput(state,value);
-      if(value&&typeof value==="object"){
-        value.meta={
-          ...O(value.meta),
-          privateContinuityRecoveryVersion:VERSION,
-          privateContinuityRecoveryState:"pass_through",
-          semanticContinuityValidated:true
-        };
-      }
-      return value;
-    }
-
-    const recovered=contextualRecovery(prompt,state);
-    if(recovered&&(out.ok===false||!reply)){
-      const reason=isIdentityQuery(prompt)
-        ?"private_identity_empty_or_not_ok_recovered"
-        :"private_continuity_empty_or_not_ok_recovered";
-      const repaired=project(value,recovered,input,reason);
-      if(repaired&&typeof repaired==="object"){
-        repaired.semanticContinuityValidated=true;
-        repaired.meta={
-          ...O(repaired.meta),
-          semanticContinuityValidated:true
-        };
-      }
-      rememberOutput(state,repaired);
-      return repaired;
-    }
-
     return value;
   }
 
@@ -3034,7 +2879,7 @@ function classifyRound3CognitiveResilience(prompt=""){
       wrapped=function(){
         const args=Array.from(arguments);
         const input=O(args[0]);
-        const state=rememberInput(input);
+        const state=null; // No unaccepted input is retained by the legacy V14 cache.
         let result;
         try{result=original.apply(this,args);}catch(err){throw err;}
         const apply=value=>enforce(value,input,state);
@@ -3074,13 +2919,13 @@ function classifyRound3CognitiveResilience(prompt=""){
     return{
       version:VERSION,
       contract:CONTRACT,
-      enabled:true,
+      enabled:false,
       authenticatedPrivateOnly:true,
       recoveryOnEmptyOrNotOkOnly:false,
-      recoveryOnSemanticMismatch:true,
-      semanticContinuityValidator:true,
-      sequenceInitializationRecovery:true,
-      pivotSubstanceValidator:true,
+      recoveryOnSemanticMismatch:false,
+      semanticContinuityValidator:false,
+      sequenceInitializationRecovery:false,
+      pivotSubstanceValidator:false,
       publicNyxNoOp:true,
       publicAgent:"Nyx",
       surfaceAgent:"Marion",
@@ -3091,15 +2936,17 @@ function classifyRound3CognitiveResilience(prompt=""){
       exactInstructionPreserved:true,
       exactInstructionCacheMutation:false,
       isolatedTurnReset:true,
-      pivotRecovery:true,
-      stageSpecificSemanticRecovery:true,
+      pivotRecovery:false,
+      stageSpecificSemanticRecovery:false,
       sessionLocalOnly:true,
       canonicalRegressionPath:"Data/marion/runtime/marionBridge.private-continuity-identity.v14.test.js",
       sessionCacheTtlMs:TTL,
       sessionCacheMax:MAX,
       hardStopCompatible:true,
       executionSemanticV13Compatible:true,
-      semanticContinuityAuthority:true
+      semanticContinuityAuthority:false,
+      retiredByStage8:true,
+      acceptedContinuityOwner:"marionCurrentTurnAuthority"
     };
   };
   api._privateContinuityIdentityRecoveryDiagnostics=function(){
@@ -3114,9 +2961,9 @@ function classifyRound3CognitiveResilience(prompt=""){
       publicNyxNoOp:true,
       isolatedTurnReset:true,
       exactInstructionCacheMutation:false,
-      semanticContinuityValidator:true,
-      recoveryOnSemanticMismatch:true,
-      pivotSubstanceValidator:true
+      semanticContinuityValidator:false,
+      recoveryOnSemanticMismatch:false,
+      pivotSubstanceValidator:false
     };
   };
   api.MARION_PRIVATE_CONTINUITY_IDENTITY_RECOVERY_VERSION=VERSION;
@@ -3124,7 +2971,7 @@ function classifyRound3CognitiveResilience(prompt=""){
   api.__marionPrivateContinuityIdentityRecoveryHardlockV14=true;
   api.__marionPrivateContinuityIdentityRecoveryHardlockV14_1=true;
   api.__marionPrivateContinuityIdentityRecoveryHardlockV14_2=true;
-  api.MARION_PRIVATE_CONTINUITY_IDENTITY_RECOVERY_PATCH_LEVEL="14.2-semantic-continuity-authority";
+  api.MARION_PRIVATE_CONTINUITY_IDENTITY_RECOVERY_PATCH_LEVEL="14.3-stage8-retired-legacy-final-recovery";
 })();
 /* MARION_PRIVATE_CONTINUITY_IDENTITY_RECOVERY_HARDLOCK_V14_2_END */
 
@@ -3914,3 +3761,46 @@ module.exports._internal.priority9IJBridgeDisciplinePacket = function previewOpe
   // Do not transport legacy aliases, state mutations, or certification metadata.
   return {reply:draft.reply,final:false,marionFinal:false,canEmit:false,emit:false,advisoryOnly:true};
 };
+
+/* PHASE6B_STAGE8_PRIVATE_TERMINAL_AUTHORITY_START */
+(function(){
+  "use strict";
+  const api=module.exports, lock=require("./privateOperatorBoundaryLock.js");
+  const adminNames=new Set(["handleMarionAdminConversation","handleMarionAdminTextRuntime","handleAdminConversation","invokeMarionAdminTextRuntime","handleTextRuntime"]);
+  const names=["processWithMarion","route","maybeResolve","ask","handle","default",...adminNames];
+  const aliases=["reply","text","answer","output","response","message","displayReply","visibleReply","directReply","publicReply","finalReply","authoritativeReply","spokenText","speechText","textSpeak"];
+  function privateRequest(input){return lock.isPrivatePacket(input)||lock.isPrivatePacket(input?.body)||lock.isPrivatePacket(input?.payload)||lock.isPrivatePacket(input?.privateRuntimeContext)||lock.isVerifiedOperatorContext(input);}
+  function cleanDenial(value){
+    if(!value||typeof value!=="object"||value.ok!==false||value.canEmit!==false||value.final!==false||value.marionFinal!==false)return false;
+    for(const node of [value,value.payload,value.finalEnvelope]){
+      if(!node||typeof node!=="object")continue;
+      if(node.ok===true||node.final===true||node.marionFinal===true||node.canEmit===true||node.emit===true||aliases.some(k=>typeof node[k]==="string"&&node[k]!==""))return false;
+    }
+    return !lock.isSignedPacket(value);
+  }
+  function validate(value,input){
+    if(!lock.isVerifiedOperatorContext(input))return lock.blockedBoundary("private_context_unverified");
+    if(lock.isDeniedPacket(value))return cleanDenial(value)?value:lock.blockedBoundary("stage8_upstream_denial",value,true);
+    // Some historical decorators set success flags but leave rejection provenance.
+    const d=value?.diagnostics;
+    if(d?.authorityFailureStage||d?.partitionValidationReason==="bridge_local_final_rejected"||value?.privateContinuityRecovered===true||value?.semanticProjectionRecovered===true)return lock.blockedBoundary("stage8_legacy_recovery_rejected");
+    const f=require("./marionFinalEnvelope.js");
+    if(!value||value.ok!==true||value.final!==true||value.marionFinal!==true||value.canEmit!==true||!lock.isSignedPacket(value)||!lock.matchesBoundPacket(value,input)||!f.isMarionFinalEnvelope(value))return lock.blockedBoundary("stage8_private_final_invalid");
+    const reply=value.finalEnvelope?.reply;
+    if(typeof reply!=="string"||!reply||aliases.some(k=>typeof value[k]==="string"&&value[k]!==reply))return lock.blockedBoundary("stage8_private_alias_mismatch");
+    return value;
+  }
+  function guard(fn,name){return function(input,...rest){
+    const privateTurn=adminNames.has(name)||privateRequest(input);
+    // The public path retains its own existing attestation contract.
+    if(!privateTurn)return fn.apply(this,arguments);
+    if(!lock.isVerifiedOperatorContext(input))return Promise.resolve(lock.blockedBoundary("private_context_unverified"));
+    const result=fn.apply(this,arguments);
+    return result&&typeof result.then==="function"?result.then(v=>validate(v,input)):validate(result,input);
+  };}
+  for(const name of names)if(typeof api[name]==="function")api[name]=guard(api[name],name);
+  const factory=api.createMarionBridge;
+  if(typeof factory==="function")api.createMarionBridge=function(){const instance=factory.apply(this,arguments);for(const name of names)if(typeof api[name]==="function"&&typeof instance[name]==="function")instance[name]=api[name];return instance;};
+  api.MARION_STAGE8_PRIVATE_TERMINAL_AUTHORITY_VERSION="marion.stage8.privateTerminalAuthority/1.0";
+})();
+/* PHASE6B_STAGE8_PRIVATE_TERMINAL_AUTHORITY_END */
