@@ -2,7 +2,7 @@
 
 const { adaptGuardianResponse } = require("../adapters/guardian.response.adapter.js");
 const terminalBoundary = require("../../Data/marion/runtime/privateOperatorBoundaryLock.js");
-const { rememberTurn, getGuardianMemory } = require("../memory/guardian.memory.bridge.js");
+const { beginVerifiedControllerTurn, commitVerifiedControllerTurn } = require("../memory/guardian.memory.bridge.js");
 const { logGuardianEvent } = require("../audit/guardian.audit.logger.js");
 
 const CONTROLLER_VERSION = "1.6.0-r18c-critical-commonjs-hardening";
@@ -51,40 +51,12 @@ function withTimeout(promise, timeoutMs, traceId) {
   return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
 }
 
-function safeGetMemory(guardian) {
-  try {
-    const memory = getGuardianMemory(guardian);
-    return memory && typeof memory === "object" ? memory : {};
-  } catch (_) {
-    return {};
-  }
-}
-
-function safeRememberTurn(guardian, turn) {
-  try {
-    return rememberTurn(guardian, turn);
-  } catch (_) {
-    return null;
-  }
-}
-
 function safeLogGuardianEvent(event) {
   try {
     return logGuardianEvent(event);
   } catch (_) {
     return null;
   }
-}
-
-function sanitizeSessionForRuntime(session = {}) {
-  if (!session || typeof session !== "object" || Array.isArray(session)) return {};
-  const blocked = /token|secret|password|authorization|cookie|credential|private[_-]?key|api[_-]?key/i;
-  const out = {};
-  for (const [key, value] of Object.entries(session)) {
-    if (blocked.test(key)) continue;
-    if (["string", "number", "boolean"].includes(typeof value) || value == null) out[key] = value;
-  }
-  return out;
 }
 
 function safeGuardian(value) {
@@ -435,13 +407,19 @@ async function handleMarionConversation({
   }
 
   if (typeof runtimeClient !== "function") {
-    const packet = createRuntimeClientMissingPacket({ guardian: activeGuardian, traceId, route: safeRoute });
-    safeRememberTurn(activeGuardian, { input: cleanInput, reply: packet.directReply, nextAction: packet.nextAction, traceId: packet.traceId, riskLevel: packet.riskLevel, systemState: packet.systemState });
-    safeLogGuardianEvent({ guardian: activeGuardian, type: "conversation_blocked", input: cleanInput, reply: packet.directReply, decision: packet.nextAction, route: safeRoute, riskLevel: packet.riskLevel, traceId: packet.traceId });
+    const packet = controllerDenied("controller_runtime_client_missing", traceId, guardianOverrideBlocked, runtimeTimeoutMs);
+    safeLogGuardianEvent({ guardian: activeGuardian, type: "conversation_blocked", decision: packet.nextAction, route: safeRoute, riskLevel: packet.riskLevel, traceId: packet.traceId });
     return packet;
   }
 
-  const memory = safeGetMemory(activeGuardian);
+  // Stage 7: never hydrate a private controller turn from the shared
+  // guardian-name-only legacy history. Only an active server-bound scope can
+  // access the accepted continuity transport.
+  let continuity;
+  try { continuity=beginVerifiedControllerTurn(session,cleanInput); }
+  catch (_) { return controllerDenied("controller_memory_boundary_unavailable",traceId,guardianOverrideBlocked,runtimeTimeoutMs); }
+  if(continuity.conflict)return controllerDenied("controller_request_binding_conflict",traceId,guardianOverrideBlocked,runtimeTimeoutMs);
+  const memory = continuity.memory;
   const fallback = {
     guardian: activeGuardian,
     guardianMode: activeGuardian,
@@ -457,7 +435,7 @@ async function handleMarionConversation({
       input: cleanInput,
       text: cleanInput,
       message: cleanInput,
-      session: sanitizeSessionForRuntime(session),
+      session: continuity.session,
       memory,
       mode: cleanText(mode || DEFAULT_MODE, 80),
       traceId,
@@ -479,6 +457,9 @@ async function handleMarionConversation({
           typeof envelope.reply !== "string" || adapted.directReply !== envelope.reply) {
         return controllerDenied("controller_final_binding_unverified", traceId, guardianOverrideBlocked, runtimeTimeoutMs);
       }
+      // Only the canonical verifier may authorize a continuity commit. No
+      // signed data is written to the shared legacy history or audit log.
+      commitVerifiedControllerTurn(continuity.ticket,raw);
       return {...adapted, controllerProjectionOnly: true,
         guardian: DEFAULT_GUARDIAN, guardianMode: DEFAULT_GUARDIAN,
         guardianOverrideBlocked, runtimeTimeoutMs, controllerVersion: CONTROLLER_VERSION};
@@ -489,28 +470,10 @@ async function handleMarionConversation({
     packet.guardianOverrideBlocked = guardianOverrideBlocked;
     packet.runtimeTimeoutMs = runtimeTimeoutMs;
 
-    safeRememberTurn(activeGuardian, {
-      input: cleanInput,
-      reply: packet.directReply,
-      nextAction: packet.nextAction,
-      traceId: packet.traceId,
-      riskLevel: packet.riskLevel,
-      approvalRequired: packet.approvalRequired,
-      systemState: packet.systemState,
-      route: safeRoute,
-      activeFeatureLane: packet.activeFeatureLane,
-      r18CLawRealWorldAssessment: packet.r18CLawRealWorldAssessment,
-      legalCategory: packet.legalCategory,
-      legalRiskLevel: packet.legalRiskLevel,
-      lawAssessmentFrame: packet.lawAssessmentFrame
-    });
-
     safeLogGuardianEvent({
       guardian: activeGuardian,
       type: "conversation",
-      input: cleanInput,
-      reply: packet.directReply,
-      decision: packet.nextAction,
+      decision: "Advisory runtime response processed; no shared memory write.",
       approvalRequired: packet.approvalRequired,
       route: safeRoute,
       riskLevel: packet.riskLevel,
@@ -540,6 +503,8 @@ function getMarionConversationControllerInfo() {
     marionGuardianHardlock: true,
     sessionSecretStripping: true,
     safeMemoryAndAuditIsolation: true,
+    verifiedControllerContinuity: "marion.controller.verifiedContinuity/1.0",
+    sharedGuardianHistoryEnabled: false,
     r18AIDomainAdaptability: true,
     r18CybersecurityProtectiveProtocol: true,
     baselinePreserved: "r16m-r17c",
