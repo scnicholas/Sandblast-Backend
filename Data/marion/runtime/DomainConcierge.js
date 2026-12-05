@@ -3883,7 +3883,19 @@ function r18cApplyLawConciergeProtocol(result,packet){
     const wrapped=function(){
       const args=arguments,input=args&&args.length?args[0]:{};
       const result=fn.apply(this,args);
-      const project=function(value){return depth.attach(value,input);};
+      const project=function(value){
+        // Routing is not finalization. Private depth belongs only to verified operator context.
+        const lock=require("./privateOperatorBoundaryLock.js");
+        if(!value||typeof value!=="object"||Array.isArray(value)||lock.isDeniedPacket(value)||lock.isSignedPacket(value)||value.final===true||!lock.isVerifiedOperatorContext(input))return value;
+        const projected=depth.attach(value,input);
+        // attach() historically synthesizes payload and finalEnvelope even for route decisions.
+        // Keep route metadata on the route; never create or decorate terminal fields here.
+        for(const key of ["payload","finalEnvelope"]){
+          if(Object.prototype.hasOwnProperty.call(value,key))projected[key]=value[key];
+          else delete projected[key];
+        }
+        return projected;
+      };
       return result&&typeof result.then==="function"?result.then(project):project(result);
     };
     try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_e){}
@@ -3910,7 +3922,7 @@ function r18cApplyLawConciergeProtocol(result,packet){
   const PATCH_VERSION="marion.layers78.part2/1.0";
   let arb=null; try{arb=require("./MarionContextIntentArbiter78.js");}catch(_err){arb=null;}
   if(!arb||typeof module==="undefined"||!module.exports)return;
-  function wrap(fn,name){if(typeof fn!=="function"||fn.__marionLayers78Part2)return fn;const w=function(){const a=arguments,i=a&&a.length?a[0]:{};const r=fn.apply(this,a);const p=v=>arb.attach(v,i);return r&&typeof r.then==="function"?r.then(p):p(r)};try{Object.keys(fn).forEach(k=>w[k]=fn[k])}catch(_e){}w.__marionLayers78Part2=true;w.__marionWrappedName=name;return w}
+  function wrap(fn,name){if(typeof fn!=="function"||fn.__marionLayers78Part2)return fn;const w=function(){const a=arguments,i=a&&a.length?a[0]:{};const r=fn.apply(this,a);const p=v=>{const lock=require("./privateOperatorBoundaryLock.js");if(!v||typeof v!=="object"||Array.isArray(v)||lock.isDeniedPacket(v)||lock.isSignedPacket(v)||v.final===true||!lock.isVerifiedOperatorContext(i))return v;const projected=arb.attach(v,i);for(const key of ["payload","finalEnvelope"]){if(Object.prototype.hasOwnProperty.call(v,key))projected[key]=v[key];else delete projected[key];}return projected;};return r&&typeof r.then==="function"?r.then(p):p(r)};try{Object.keys(fn).forEach(k=>w[k]=fn[k])}catch(_e){}w.__marionLayers78Part2=true;w.__marionWrappedName=name;return w}
   try{if(typeof module.exports==="function")module.exports=wrap(module.exports,"default");const api=module.exports&&typeof module.exports==="object"?module.exports:null;if(api){for(const n of ["processWithMarion","composeMarionResponse","compose","buildReply","run","handle","route","default","finalize","normalize","detectLoop","buildFinalEnvelope"])if(typeof api[n]==="function")api[n]=wrap(api[n],n);api.MARION_LAYERS_7_8_PART2_VERSION=PATCH_VERSION;api.MARION_CONTEXT_INTENT_ARBITER_CONTRACT=arb.CONTRACT;api.buildMarionContextIntentPart2=arb.build;api.validateMarionContextIntentPart2=arb.validate}}catch(_err){}
 })();
 /* MARION_LAYERS_7_8_PART2_END */
