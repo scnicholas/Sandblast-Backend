@@ -11962,3 +11962,29 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
   api.MARION_STAGE8_LEGACY_PROJECTOR_BOUNDARY_VERSION="marion.stage8.legacyProjectorBoundary/1.0";
 })();
 /* PHASE6B_STAGE8_LEGACY_PROJECTOR_BOUNDARY_END */
+
+
+/* PHASE6B_STAGE9_DIRECT_LEGACY_DENIAL_GUARD */
+(function(){
+  "use strict";
+  const api=module.exports,lock=require("./privateOperatorBoundaryLock.js");
+  const keys=["marionR18CLawApply","marionR18CFinalEnvelopeApply","marionR18CLiveHandlerRepairApply","marionR18CFinalAnswerMaterializerApply","marionR18CFinalAnswerMaterializerProject","marionR18CReplyQueueParityRepairApply","marionR18CReplyQueueParityRepairProject","marionR18CActivePathCohesionApply"];
+  function denied(value){
+    const seen=new WeakSet();let nodes=0;
+    function scan(v,depth){
+      if(!v||typeof v!=="object"||seen.has(v))return false;
+      if(depth>32||++nodes>4096)return true;
+      seen.add(v);
+      if(v.ok===false||v.canEmit===false||v.emit===false||v.blocked===true||v.requiresRetry===true||v.awaitingMarion===true||v.recoveryRequired===true)return true;
+      return ["payload","finalEnvelope","result","packet","data","envelope","response","guardianPacket","marionFinal","marion","output"].some(k=>scan(v[k],depth+1));
+    }
+    return scan(value,0)||lock.isDeniedPacket(value);
+  }
+  for(const key of keys){
+    const original=api[key];if(typeof original!=="function")continue;
+    api[key]=function(value){
+      if(denied(value))return lock.blockedBoundary("stage9_legacy_denial_preserved");
+      return original.apply(this,arguments);
+    };
+  }
+})();
