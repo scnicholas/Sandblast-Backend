@@ -791,3 +791,79 @@ module.exports.default = module.exports;
   api.__marionStrategicFlowGuardianMemoryV17=true;
 })();
 /* MARION_STRATEGIC_FLOW_GUARDIAN_MEMORY_V17_END */
+
+
+/* MARION_STAGE7_VERIFIED_CONTROLLER_CONTINUITY_START
+ * The legacy guardian-keyed store remains available for its existing advisory
+ * callers. The private conversation controller must not read or write it.
+ * This narrow transport retains only a canonical accepted anchor, scoped by
+ * the server's live Gateway binding. Client IDs/flags are not authority.
+ */
+(function installVerifiedControllerContinuity(){
+  const api=module.exports;
+  const sessions=new Map(), tickets=new WeakMap();
+  const MAX=256, TTL=30*60*1000;
+  const resetKeys=['newSession','firstTurn','resetSession','resetMemory','clearMemory','freshSession','startNewSession'];
+  function modules(){return {
+    lock:require('../../Data/marion/runtime/privateOperatorBoundaryLock.js'),
+    authority:require('../../Data/marion/runtime/marionCurrentTurnAuthority.js'),
+    finalizer:require('../../Data/marion/runtime/marionFinalEnvelope.js')
+  };}
+  function bound(lock){
+    if(!lock.isVerifiedOperatorContext({}))return null;
+    const b=lock.bindingFor({});
+    return !b.conflict&&b.session&&b.turn?b:null;
+  }
+  function prune(){const now=Date.now();for(const [k,v] of sessions)if(now-v.at>TTL)sessions.delete(k);while(sessions.size>MAX)sessions.delete(sessions.keys().next().value);}
+  function beginVerifiedControllerTurn(session,input){
+    const {lock}=modules(), b=bound(lock);
+    if(!b)return {ticket:null,session:{},memory:{}};
+    const supplied=session&&typeof session==='object'&&!Array.isArray(session)?session:{};
+    // Contradictory caller bindings must not silently acquire another session.
+    for(const [key,expected] of [['sessionId',b.session],['conversationId',b.session],['turnId',b.turn]]){
+      if(supplied[key]!=null&&supplied[key]!==''&&supplied[key]!==expected)return {conflict:true,ticket:null,session:{},memory:{}};
+    }
+    const safeSession={sessionId:b.session,turnId:b.turn};
+    for(const key of resetKeys)if(supplied[key]===true)safeSession[key]=true;
+    prune();
+    let record=sessions.get(b.session);
+    if(record?.seen.has(b.turn))return {conflict:true,ticket:null,session:{},memory:{}};
+    if(!record||resetKeys.some(k=>safeSession[k]===true))record={at:Date.now(),anchor:null,sequence:0,committed:0,seen:new Set(record?.seen||[])};
+    // Bound turn bookkeeping. If full, drop old continuity rather than retain
+    // stale replay state indefinitely. Current Gateway still validates turns.
+    if(record.seen.size>=512)record={at:Date.now(),anchor:null,sequence:0,committed:0,seen:new Set()};
+    record.seen.add(b.turn);record.sequence++;record.at=Date.now();
+    sessions.delete(b.session);sessions.set(b.session,record);prune();
+    const anchor=record.anchor?{...record.anchor}:null;
+    const memory=anchor?{continuityAnchor:anchor,domain:anchor.domain,lastTopic:anchor.topic,lastAssistantReply:anchor.assistantReply}:{};
+    const ticket=Object.freeze({});
+    const request={text:typeof input==='string'?input:'',sessionId:b.session,turnId:b.turn,privateAdminConversation:true,marionAdminConversation:true,session:{...safeSession},previousMemory:anchor?{continuityAnchor:{...anchor}}:{}};
+    tickets.set(ticket,{record,sequence:record.sequence,session:b.session,turn:b.turn,request});
+    return {ticket,session:safeSession,memory};
+  }
+  function commitVerifiedControllerTurn(ticket,packet){
+    const entry=ticket&&tickets.get(ticket);if(!entry)return false;
+    tickets.delete(ticket); // single-use, including a rejected candidate
+    const {lock,authority,finalizer}=modules(), b=bound(lock);
+    if(!b||b.session!==entry.session||b.turn!==entry.turn||sessions.get(b.session)!==entry.record||entry.sequence<=entry.record.committed||Date.now()-entry.record.at>TTL)return false;
+    if(lock.isDeniedPacket(packet)||!lock.matchesBoundPacket(packet,{})||!finalizer.isMarionFinalEnvelope(packet))return false;
+    const accepted=authority.enforceResult(packet,entry.request);
+    if(!accepted||lock.isDeniedPacket(accepted)||!finalizer.isMarionFinalEnvelope(accepted)||!lock.matchesBoundPacket(accepted,{})||accepted.finalEnvelope!==packet.finalEnvelope)return false;
+    const current=authority.classifyCurrentTurn(entry.request), anchor=accepted.continuityAnchor;
+    // enforceResult only generates a new anchor for supported semantic turns.
+    // An input-supplied or pre-existing anchor is not accepted as fresh carry.
+    if(accepted!==packet&&anchor&&anchor!==packet.continuityAnchor&&anchor!==packet.memoryPatch?.continuityAnchor&&anchor.trustedFinal===true&&anchor.sessionId===b.session&&anchor.turnId===b.turn&&authority.isSubstantiveAnchor(anchor)){
+      const safe={};
+      for(const k of ['contract','version','authority','sessionId','turnId','domain','intent','userText','assistantReply','topic','activeTask','surfaceRequest','technicalTarget','activeSubject','lastFollowupText','progressionStage','followupKind'])if(typeof anchor[k]==='string')safe[k]=anchor[k];
+      safe.followupDepth=Number.isFinite(anchor.followupDepth)?anchor.followupDepth:0;
+      safe.trustedFinal=true;safe.noOlderDomainOverride=true;safe.updatedAt=Date.now();
+      entry.record.anchor=Object.freeze(safe);
+    }else if(!current.shortFollowup){entry.record.anchor=null;}
+    entry.record.committed=entry.sequence;entry.record.at=Date.now();
+    return true;
+  }
+  api.beginVerifiedControllerTurn=beginVerifiedControllerTurn;
+  api.commitVerifiedControllerTurn=commitVerifiedControllerTurn;
+  api.MARION_VERIFIED_CONTROLLER_CONTINUITY_VERSION='marion.controller.verifiedContinuity/1.0';
+})();
+/* MARION_STAGE7_VERIFIED_CONTROLLER_CONTINUITY_END */
