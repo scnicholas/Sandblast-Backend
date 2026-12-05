@@ -1,6 +1,7 @@
 "use strict";
 
 const { adaptGuardianResponse } = require("../adapters/guardian.response.adapter.js");
+const terminalBoundary = require("../../Data/marion/runtime/privateOperatorBoundaryLock.js");
 const { rememberTurn, getGuardianMemory } = require("../memory/guardian.memory.bridge.js");
 const { logGuardianEvent } = require("../audit/guardian.audit.logger.js");
 
@@ -394,6 +395,20 @@ function createRuntimeClientMissingPacket({ guardian, traceId, route }) {
   });
 }
 
+// Stage 6: a terminal denial is a control result, not conversational input.
+// Never pass it through legacy continuity decorators or the global advisory store.
+function controllerDenied(reason, traceId, guardianOverrideBlocked, runtimeTimeoutMs) {
+  return {...terminalBoundary.blockedBoundary(reason),
+    guardian: DEFAULT_GUARDIAN, guardianMode: DEFAULT_GUARDIAN,
+    guardianOverrideBlocked, runtimeTimeoutMs, traceId,
+    controllerVersion: CONTROLLER_VERSION, systemState: "locked",
+    rawRuntimeAvailable: false, approvalRequired: true, riskLevel: "high",
+    contextSummary: "Runtime response withheld.",
+    currentObjective: "Maintain verified runtime boundaries.",
+    nextAction: "Validate the current request before retrying.",
+    timestamp: nowIso(), route: DEFAULT_ROUTE};
+}
+
 async function handleMarionConversation({
   input,
   session = {},
@@ -450,7 +465,25 @@ async function handleMarionConversation({
       guardianOverrideBlocked
     }), runtimeTimeoutMs, traceId);
 
-    const packet = applyR17AContinuity(ensurePacketShape(adaptGuardianResponse(raw, fallback), fallback), cleanInput, memory);
+    const adapted = adaptGuardianResponse(raw, fallback);
+    if (terminalBoundary.isDeniedPacket(raw) || terminalBoundary.isDeniedPacket(adapted)) {
+      return controllerDenied("controller_upstream_denied", traceId, guardianOverrideBlocked, runtimeTimeoutMs);
+    }
+    if (terminalBoundary.isSignedPacket(raw)) {
+      // The adapter has independently verified the active request binding and
+      // canonical certificate. It provides a display projection, not a signer.
+      // Preserve the certified reply verbatim and do not put it in global memory.
+      const envelope = raw.finalEnvelope || raw;
+      if (!terminalBoundary.isVerifiedOperatorContext({}) ||
+          !terminalBoundary.matchesBoundPacket(raw, {}) ||
+          typeof envelope.reply !== "string" || adapted.directReply !== envelope.reply) {
+        return controllerDenied("controller_final_binding_unverified", traceId, guardianOverrideBlocked, runtimeTimeoutMs);
+      }
+      return {...adapted, controllerProjectionOnly: true,
+        guardian: DEFAULT_GUARDIAN, guardianMode: DEFAULT_GUARDIAN,
+        guardianOverrideBlocked, runtimeTimeoutMs, controllerVersion: CONTROLLER_VERSION};
+    }
+    const packet = applyR17AContinuity(ensurePacketShape(adapted, fallback), cleanInput, memory);
     packet.guardian = DEFAULT_GUARDIAN;
     packet.guardianMode = DEFAULT_GUARDIAN;
     packet.guardianOverrideBlocked = guardianOverrideBlocked;
@@ -487,58 +520,10 @@ async function handleMarionConversation({
 
     return packet;
   } catch (error) {
-    const err = safeError(error);
-    const packet = applyR17AContinuity(ensurePacketShape(adaptGuardianResponse({
-      ok: false,
-      guardian: activeGuardian,
-      directReply: "That turn did not complete cleanly, Mac. I’ll keep the baseline steady while we inspect it.",
-      contextSummary: "The conversation controller caught a runtime failure while processing Mac's input.",
-      currentObjective: fallback.currentObjective,
-      systemState: "degraded",
-      nextAction: "Inspect the runtime route, backend response, and adapter output, then retry the turn.",
-      riskLevel: "medium",
-      approvalRequired: false,
-      traceId,
-      error: err
-    }, fallback), fallback), cleanInput, memory);
-    packet.guardian = DEFAULT_GUARDIAN;
-    packet.guardianMode = DEFAULT_GUARDIAN;
-    packet.guardianOverrideBlocked = guardianOverrideBlocked;
-    packet.runtimeTimeoutMs = runtimeTimeoutMs;
-
-    safeRememberTurn(activeGuardian, {
-      input: cleanInput,
-      reply: packet.directReply,
-      nextAction: packet.nextAction,
-      traceId: packet.traceId,
-      riskLevel: packet.riskLevel,
-      approvalRequired: packet.approvalRequired,
-      systemState: packet.systemState,
-      route: safeRoute,
-      error: err,
-      activeFeatureLane: packet.activeFeatureLane,
-      r18CLawRealWorldAssessment: packet.r18CLawRealWorldAssessment,
-      legalCategory: packet.legalCategory,
-      legalRiskLevel: packet.legalRiskLevel,
-      lawAssessmentFrame: packet.lawAssessmentFrame
-    });
-
-    safeLogGuardianEvent({
-      guardian: activeGuardian,
-      type: "conversation_error",
-      input: cleanInput,
-      reply: packet.directReply,
-      decision: packet.nextAction,
-      approvalRequired: false,
-      route: safeRoute,
-      riskLevel: packet.riskLevel,
-      systemState: packet.systemState,
-      traceId: packet.traceId,
-      error: err
-    });
-
+    // An exception is not a new answer. No raw error or rejected response is
+    // sent to the legacy continuity or shared memory path.
     if (throwOnError) throw error;
-    return packet;
+    return controllerDenied("controller_runtime_exception", traceId, guardianOverrideBlocked, runtimeTimeoutMs);
   }
 }
 
