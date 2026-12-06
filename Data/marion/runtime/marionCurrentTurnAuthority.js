@@ -136,6 +136,16 @@ function followupKind(value) {
   if (/^(?:what happens after that|what comes after that|what happens next|and after that|and then|then what happens)$/.test(n)) return "after";
   if (/^(?:what are the tradeoffs|what is the tradeoff|whats the tradeoff|what do we give up|what is the downside|whats the downside)$/.test(n)) return "tradeoff";
   if (/^(?:where exactly|which file|which function|which module|what line|where is the defect|where does it happen)$/.test(n)) return "location";
+  if (/^(?:explain|describe|identify|what is|whats|what causes) (?:the )?(?:root cause|underlying cause|cause of (?:this|that) (?:failure|defect|problem))$/.test(n)) return "cause";
+  if (/^(?:compare|contrast|evaluate) (?:two |the |different |alternative )?(?:repair|implementation|remediation) (?:approaches|options|strategies)$/.test(n)) return "comparison";
+  if (/^(?:which|what) dependenc(?:y|ies) (?:is most important|matter most|matters most|should we (?:inspect|check|examine|review))$/.test(n)) return "dependency";
+  if (/^(?:what|which) evidence (?:would|could) (?:disprove|falsify|invalidate|contradict) (?:that|this|the|your) (?:diagnosis|hypothesis|conclusion)$/.test(n)) return "falsification";
+  if (/^(?:give me|define|specify|state|what is|whats) (?:an? |the )?acceptance (?:criterion|criteria|threshold)$/.test(n)) return "acceptance";
+  if (/^(?:what is|whats|describe|outline|explain) (?:the |a )?(?:rollback|recovery) (?:strategy|plan|procedure)$/.test(n)) return "rollback";
+  if (/^what (?:could|might) cause (?:a )?regression$/.test(n)) return "regression";
+  if (/^what happens if we (?:skip|omit) (?:validation|testing)$/.test(n)) return "validation_risk";
+  if (/^what should we do if (?:validation|testing) fails$/.test(n)) return "validation_failure";
+  if (/^(?:summarize|summarise|condense) (?:the |your )?(?:recommendation|plan|approach) in (?:two|2) steps$/.test(n)) return "summary_two";
   if (/^(?:again|run that again|run it again|do that again|repeat that|same thing|rerun that)$/.test(n)) return "repeat";
   if (/^(?:slow down|one step at a time|take it slower)$/.test(n)) return "pace";
   if (/^(?:no not that|not that|stay on the architecture|stay with the architecture|wrong target)$/.test(n)) return "correction";
@@ -359,7 +369,64 @@ function technicalContinuationTarget(anchor) {
     .replace(/[.!?]+$/g, "");
 }
 
+// Shared diagnostic operations. The subject selects a boundary model, and the
+// user's operation selects which evidence, decision, or next action to present.
+// No source inspection is claimed without source evidence.
+const TECHNICAL_REASONING_OPERATIONS = new Set([
+  "cause", "comparison", "dependency", "falsification", "acceptance",
+  "rollback", "regression", "validation_risk", "validation_failure", "summary_two"
+]);
+function technicalReasoningOperation(current, anchor) {
+  const operation = current && current.followupKind;
+  if (!TECHNICAL_REASONING_OPERATIONS.has(operation)) return "";
+  const subject = technicalContinuationTarget(anchor);
+  if (!subject || !anchor || anchor.domain !== "technical") return "";
+  const n = norm(subject);
+  const profiles = [
+    [/\b(?:final envelope|marionfinalenvelope|signature|projection|transport)\b/, {
+      label:"signed response projection", boundary:"response certification", upstream:"composer candidate", downstream:"signed response and visible aliases",
+      hypothesis:"a reply is changed between certification and projection", invariant:"every visible alias and the signed reply hash agree with the current session and turn",
+      alternative:"repair the pre-signing candidate or remove the post-signing rewrite", control:"a known valid signed reply and a deliberately altered alias", rollback:"the envelope projection code and its signature-contract tests"}],
+    [/\b(?:bridge|marionbridge|handoff)\b/, {
+      label:"Bridge repair", boundary:"Bridge handoff", upstream:"normalized request and verified previous-memory record", downstream:"composer and response certification",
+      hypothesis:"the handoff loses an accepted context field or changes the turn binding", invariant:"session, turn and selected domain match at each handoff",
+      alternative:"repair the original argument mapping or remove duplicate handoff transformation", control:"an authenticated multi-turn request and a mismatched-session request", rollback:"the Bridge argument mapping and its continuity tests"}],
+    [/\b(?:law routing|router|routing|intent router|domain router)\b/, {
+      label:"JavaScript routing repair", boundary:"routing precedence", upstream:"current user request and the previous accepted domain", downstream:"composer, response certification and persisted conversation record",
+      hypothesis:"remembered domain fields override the new user instruction", invariant:"the selected domain remains consistent from intake through certified response, and only an accepted reply updates the next turn",
+      alternative:"correct classification before memory merge or isolate the conflicting merge at its source", control:"a current technical request with conflicting remembered law context and a genuine law-domain control", rollback:"the routing and context-merge changes together"}],
+    [/\b(?:state spine|statespine|memory|session state|continuity)\b/, {
+      label:"conversation-state repair", boundary:"accepted state commit", upstream:"validated final reply", downstream:"next-turn memory snapshot",
+      hypothesis:"a partial or premature commit combines data from different turns", invariant:"the accepted reply, domain, session and turn identifier advance atomically",
+      alternative:"repair atomic commit or correct stale snapshot selection", control:"an accepted turn followed by a rejected turn and a fresh-session request", rollback:"the state persistence code and its compatible record schema"}],
+    [/\b(?:widget|html|frontend|interface)\b/, {
+      label:"interface repair", boundary:"interface response handling", upstream:"request identifier and user input", downstream:"rendered answer",
+      hypothesis:"a delayed or duplicated response overwrites a newer turn", invariant:"only the response belonging to the latest outstanding request is displayed",
+      alternative:"repair request correlation or serialize conflicting updates", control:"two overlapping requests completing in reverse order", rollback:"the interface request-handling changes"}]
+  ];
+  const profile = (profiles.find(([pattern]) => pattern.test(n)) || [null, {
+    label:"technical repair", boundary:"the first divergent technical handoff", upstream:"the new instruction and verified input", downstream:"the next component and final result",
+    hypothesis:"an intermediate transformation changes a value required by the next component", invariant:"the required input and output contract remains consistent at every handoff",
+    alternative:"repair the originating transformation or isolate the incompatible downstream mapping", control:"the same input on the last known good revision and a deliberately inconsistent input", rollback:"the affected component and its matching dependencies"}])[1];
+  const {label:target, boundary, upstream, downstream, hypothesis, invariant, alternative, control, rollback} = profile;
+  switch (operation) {
+    case "cause": return `For ${target}, the root cause hypothesis is that ${hypothesis}. The visible failure is a symptom, not proof. Compare ${upstream} at ${boundary} with ${downstream}; the first changed contract value is the evidence needed before attributing the cause.`;
+    case "comparison": return `For ${target}, compare two options: ${alternative}. The first option preserves the intended contract at its source; the second is appropriate only if tracing proves the mapping itself is redundant or incorrect. The trade-off is change scope versus compatibility risk. Choose the smallest reversible correction that makes this invariant true: ${invariant}.`;
+    case "dependency": return `The most important dependency for ${target} is ${upstream}, consumed at ${boundary}. Downstream components (${downstream}) depend on that contract. Inspect its inputs and outputs first, then compare each consumer against the same turn; avoid changing the consumer merely to hide an upstream mismatch.`;
+    case "falsification": return `To disprove the ${boundary} diagnosis for ${target}, gather evidence from ${control}. If the invariant holds (${invariant}) but the failure still occurs, the suspected mechanism (${hypothesis}) does not explain it. Trace ${downstream} next instead of retaining an unsupported diagnosis.`;
+    case "acceptance": return `Acceptance criterion for ${target}: ${invariant}. Run ${control}. Both the positive case and the rejection control must pass; any mismatched binding, incorrect reply or unauthorized success fails the repair. Record the actual results before enabling deployment.`;
+    case "rollback": return `Rollback strategy for ${target}: save and hash ${rollback} before editing. Apply one reversible change at ${boundary} in an isolated copy. If the invariant fails, restore the recorded revision, rerun ${control}, and confirm the previous security and functional results before another trial.`;
+    case "regression": return `A regression in ${target} could occur if a repair at ${boundary} changes the valid behavior of ${downstream}. In particular, ${hypothesis} may be replaced by an opposite error if the fix is too broad. Preserve the invariant that ${invariant} and run ${control}.`;
+    case "validation_risk": return `Skipping validation for ${target} risks treating a local improvement at ${boundary} as a complete repair while ${downstream} still violates its contract. Test ${control}; without both controls, there is no evidence that the invariant holds (${invariant}).`;
+    case "validation_failure": return `If validation fails for ${target}, stop deployment and record the first failing transition at ${boundary} or ${downstream}. Revert ${rollback} if the new change caused the failure. Rerun ${control} before modifying a second component.`;
+    case "summary_two": return `1. Trace ${target} through ${boundary}, compare ${upstream} with ${downstream}, and correct only the first verified divergence. 2. Run ${control} to verify that ${invariant}; keep the prior revision available if any result regresses.`;
+    default: return "";
+  }
+}
+
 function technicalSubstantiveReply(current, anchor) {
+  const operationReply = technicalReasoningOperation(current, anchor);
+  if (operationReply) return operationReply;
   const target = technicalContinuationTarget(anchor) || bounded(current && current.raw, 700).replace(/[.!?]+$/g, "");
   const n = norm(target);
   const routingWork = /\b(?:law routing|law routing file|routing file|intent router|domain router|router|routing)\b/.test(n);
@@ -1064,6 +1131,7 @@ module.exports = {
   isSubstantiveAnchor,
   isInternalContinuationScaffold,
   technicalSubstantiveReply,
+  technicalReasoningOperation,
   lawSubstantiveReply
 };
 
