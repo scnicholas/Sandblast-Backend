@@ -10113,6 +10113,30 @@ try{
 /* MARION_LONG_THREAD_PROGRESSION_SURFACE_R4_END */
 
 
+// A contextual content decision does not confer emission or memory authority.
+// Use the same accepted-session anchor and current-turn classifier for both
+// legacy Composer selectors. No denial or signing flags are modified here.
+function composerBoundContinuation(input, prompt) {
+  const lock = require("./privateOperatorBoundaryLock.js");
+  if (!lock.isVerifiedOperatorContext(input)) return null;
+  const binding = lock.bindingFor(input);
+  if (binding.conflict || !binding.session || !binding.turn || input.sessionId !== binding.session || input.turnId !== binding.turn) return null;
+  const authority = require("./marionCurrentTurnAuthority.js");
+  if (authority.isIsolatedTurn(input)) return null;
+  const current = authority.classifyCurrentTurn({text:prompt});
+  if (!current.shortFollowup || current.technical || current.law || current.anchor) return null;
+  const memory = safeObj(input.previousMemory), prior = safeObj(memory.continuityAnchor);
+  if (prior.trustedFinal !== true || prior.sessionId !== binding.session || !prior.turnId || prior.turnId === binding.turn) return null;
+  const anchor = authority.extractContinuationAnchor({text:prompt,sessionId:binding.session,turnId:binding.turn,
+    privateAdminConversation:true,previousMemory:{continuityAnchor:prior}});
+  if (!anchor || anchor.sessionId !== binding.session || anchor.turnId !== prior.turnId || anchor.domain !== prior.domain) return null;
+  return {authority,current,anchor};
+}
+function composerTechnicalOperationReply(input,prompt) {
+  const context=composerBoundContinuation(input,prompt);
+  return context && context.anchor.domain === "technical" ? context.authority.technicalReasoningOperation(context.current,context.anchor) : "";
+}
+
 /* MARION_UNIFIED_PRIVATE_RUNTIME_COMPOSER_V8_START */
 (function(){
   "use strict";
@@ -10125,11 +10149,12 @@ try{
   function privateTurn(input){return input.privateAdminConversation===true||input.marionAdminConversation===true||input.directMarionAdminInterface===true||O(input.privateRuntimeContext).version==="nyx.marion.privateRuntime/8.0"}
   function greeting(p){return /^(?:hello|hi|hey|good\s+(?:morning|afternoon|evening))(?:\s*,?\s*marion)?[.!?]*$/i.test(T(p))}
   function followup(p){const n=T(p).toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9]+/g," ").trim();return /^(?:go deeper|continue|keep going|next|what next|then what|what happens after that|what should (?:be|we) fix(?:ed)? first|why is that the first priority|why first|what could (?:break|go wrong)(?: if .*?)?|what is the safest implementation order|how (?:do|should) we (?:validate|test)(?: the repair)?|what is the main risk|what changed|what should i examine first)$/.test(n)}
-  function tech(p,input){const c=O(input.privateRuntimeContext);return c.expectedDomain==="technical"||c.activeDomain==="technical"||/\b(?:javascript|typescript|node(?:\.js)?|index\.js|html|css|code|runtime|router|routing|debug|autopsy|function|module|backend|frontend|widget|handler|endpoint|api|payload|manifest|state spine|final envelope|transport|cors|http\s*502|referenceerror|typeerror|commonjs|circular dependenc|file)\b/i.test(T(p))}
+  function tech(p,input){const carried=composerBoundContinuation(input,p);if(carried)return carried.anchor.domain==="technical";const c=O(input.privateRuntimeContext);return c.expectedDomain==="technical"||c.activeDomain==="technical"||/\b(?:javascript|typescript|node(?:\.js)?|index\.js|html|css|code|runtime|router|routing|debug|autopsy|function|module|backend|frontend|widget|handler|endpoint|api|payload|manifest|state spine|final envelope|transport|cors|http\s*502|referenceerror|typeerror|commonjs|circular dependenc|file)\b/i.test(T(p))}
   function legalExplicit(p){return !/\b(?:javascript|typescript|node(?:\.js)?|index\.js|code|runtime|router|routing|debug|autopsy|module|backend|file)\b/i.test(T(p))&&/\b(?:legal advice|legal risk|contract|agreement|jurisdiction|liability|lawsuit|statute|regulation|compliance|governing law|attorney|lawyer|court)\b/i.test(T(p))}
-  function expected(input){const c=O(input.privateRuntimeContext);return T(c.expectedDomain||c.activeDomain||input.requestedDomain||input.domain).toLowerCase()}
+  function expected(input,prompt){const carried=composerBoundContinuation(input,prompt);if(carried)return carried.anchor.domain;const c=O(input.privateRuntimeContext);return T(c.expectedDomain||c.activeDomain||input.requestedDomain||input.domain).toLowerCase()}
   function subject(input,p){const c=O(input.privateRuntimeContext),m=O(input.previousMemory);return T(c.activeSubject||m.activeSubject||m.activeTask||p).replace(/^(?:do\s+)?(?:a\s+)?surgical\s+autopsy\s+(?:on|of)\s+/i,"").replace(/[.!?]+$/g,"").slice(0,240)}
   function technicalReply(p,input){const n=T(p).toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9]+/g," ").trim(),s=subject(input,p)||"the active JavaScript routing repair";
+    const operationReply=composerTechnicalOperationReply(input,p);if(operationReply)return operationReply;
     // Explicit target corrections take precedence over a generic routing template.
     if(/\bsignature validation function\b/.test(n))return "For the signature validation function, hash each visible reply alias and compare it with the canonical reply hash, then verify the signed session and turn bindings. Test a tampered reply and a replay from another session; both must be rejected without signing again.";
     if(/\b(?:marionfinalenvelope js|final envelope module)\b/.test(n))return "For marionFinalEnvelope.js, inspect the order of canonical signing and visible-reply projection. Verify that each alias equals the certified reply, that the session and turn bindings match, and that any post-signature mutation is rejected. Use the original signed response as the regression control.";
@@ -10148,7 +10173,7 @@ try{
   function normalize(value,reply,input,p,domain,intent){const base=typeof value==="object"&&value?value:{};const activeSubject=subject(input,p);const memory=Object.assign({},O(base.memoryPatch),{activeDomain:domain,activeSubject,activeTask:activeSubject,lastUserText:p,lastAssistantReply:reply,followUpDepth:Number(O(input.privateRuntimeContext).followUpDepth||0),privateRuntimeContract:"nyx.marion.privateRuntime/8.0"});return Object.assign({},base,{ok:true,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,intent,domain,knowledgeDomain:domain,memoryPatch:memory,sessionPatch:Object.assign({},O(base.sessionPatch),memory),privateRuntimeContract:"nyx.marion.privateRuntime/8.0"})}
   function visible(value){return typeof value==="string"?T(value):T(O(value).directReply||O(value).visibleReply||O(value).displayReply||O(value).finalReply||O(value).reply||O(value).text||O(value).message)}
   function generic(value){const r=visible(value);return !r||/\b(?:i have the thread|still with you|i'm with the thread|private runtime is unavailable|did not complete cleanly|technical routing preserved:|immediate technical turn|active code target|ai adaptability|cyber protection|social response pass|system noise out of view)\b/i.test(r)}
-  const wrapped=function(){const args=arguments,input=I(args),p=P(args),isPrivate=privateTurn(input),exp=expected(input),anchor=subject(input,"");const apply=v=>{if(!isPrivate)return v;if(greeting(p))return normalize(v,"Hello, Mac. I’m here.",input,p,"general","simple_chat");if(followup(p)&&!anchor&&(!exp||exp==="general"))return normalize(v,"There isn’t a substantive topic active in this new session yet. Tell me what you want to continue or deepen.",input,p,"general","simple_chat");if(exp==="technical"||tech(p,input))return normalize(v,technicalReply(p,input),input,p,"technical","technical_debug");if(exp==="law"&&!legalExplicit(p)&&followup(p))return normalize(v,legalReply(p,input),input,p,"law","domain_question");if(legalExplicit(p)&&generic(v))return normalize(v,legalReply(p,input),input,p,"law","domain_question");return v};const out=original.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out)};
+  const wrapped=function(){const args=arguments,input=I(args),p=P(args),isPrivate=privateTurn(input),exp=expected(input,p),anchor=subject(input,"");const apply=v=>{if(!isPrivate)return v;if(greeting(p))return normalize(v,"Hello, Mac. I’m here.",input,p,"general","simple_chat");if(followup(p)&&!anchor&&(!exp||exp==="general"))return normalize(v,"There isn’t a substantive topic active in this new session yet. Tell me what you want to continue or deepen.",input,p,"general","simple_chat");if(exp==="technical"||tech(p,input))return normalize(v,technicalReply(p,input),input,p,"technical","technical_debug");if(exp==="law"&&!legalExplicit(p)&&followup(p))return normalize(v,legalReply(p,input),input,p,"law","domain_question");if(legalExplicit(p)&&generic(v))return normalize(v,legalReply(p,input),input,p,"law","domain_question");return v};const out=original.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out)};
   try{Object.keys(original).forEach(k=>{wrapped[k]=original[k]})}catch(_){}
   wrapped.__marionUnifiedPrivateRuntimeComposerV8=true;
   api.composeMarionResponse=wrapped;api.run=wrapped;api.default=wrapped;api.MARION_UNIFIED_PRIVATE_RUNTIME_COMPOSER_VERSION="nyx.marion.privateRuntime.composer/8.0";
@@ -10185,7 +10210,7 @@ try{
     if(/^what changed$/.test(t))return"changed";
     return"";
   }
-  function expectedDomain(input,prompt){const s=obj(input),ctx=obj(s.privateRuntimeContext),auth=obj(s.currentTurnAuthority),mem=obj(s.previousMemory);if(isGreeting(prompt))return"general";if(explicitTechnical(prompt))return"technical";if(explicitLegal(prompt))return"law";return first(ctx.expectedDomain,ctx.activeDomain,auth.expectedDomain,auth.activeDomain,mem.activeDomain,s.requestedDomain,s.domain,"general").toLowerCase()}
+  function expectedDomain(input,prompt){const s=obj(input),ctx=obj(s.privateRuntimeContext),auth=obj(s.currentTurnAuthority),mem=obj(s.previousMemory);if(isGreeting(prompt))return"general";if(explicitTechnical(prompt))return"technical";if(explicitLegal(prompt))return"law";const carried=composerBoundContinuation(input,prompt);if(carried)return carried.anchor.domain;return first(ctx.expectedDomain,ctx.activeDomain,auth.expectedDomain,auth.activeDomain,mem.activeDomain,s.requestedDomain,s.domain,"general").toLowerCase()}
   function activeSubject(input,prompt){const s=obj(input),ctx=obj(s.privateRuntimeContext),a=obj(s.continuityAnchor),m=obj(s.previousMemory);return first(ctx.activeSubject,a.activeSubject,a.activeTask,a.topic,m.activeSubject,m.activeTask,m.technicalTarget,explicitTechnical(prompt)?prompt:"").slice(0,320)}
   function legalFallback(v=""){return /\b(?:general legal(?:-risk)? (?:information|triage)|not legal advice|governing jurisdiction|source documents|legal category)\b/i.test(text(v))}
   function runtimeLeak(v=""){return /\b(?:private runtime is unavailable|final envelope missing|diagnostic packet|non-final|bridge handoff|composer reply missing|runtimeTelemetry|replyAuthority|sessionPatch|state spine)\b/i.test(text(v))}
@@ -10195,6 +10220,7 @@ try{
     if(isGreeting(prompt))return"Hello, Mac. I’m here and ready to work through this with you.";
     if(realWorldCognitive(prompt))return"Before Marion interacts with real-world systems, the architecture needs a strict observe–analyze–recommend boundary, verified sensor provenance, confidence thresholds, human approval for consequential actions, reversible controls, audit logs, privacy limits, and an emergency shutdown path. I would begin with read-only observation in a sandbox, validate recommendations against independent evidence, then expand access only after repeated safety and reliability tests.";
     if(domain==="technical"){
+      const operationReply=composerTechnicalOperationReply(input,prompt);if(operationReply)return operationReply;
       const profile=obj(input.interactionCalibration);
       if(!kind&&profile.directness==="high")return"Fix current-turn domain precedence first. Lock the explicit technical request before merging historical state, then prevent every later layer from replacing that domain or subject.";
       if(kind==="deepen")return`The deeper defect to inspect in ${subject} is state mutation timing. The current-turn domain must be resolved before historical memory, legal metadata, or final-envelope shaping can modify the response. Add an assertion at each handoff so the selected domain cannot change after routing.`;
@@ -10215,6 +10241,15 @@ try{
     if(domain==="finance"){
       const financePrompt=text(prompt).toLowerCase();
       if(/\bcash[-\s]?flow\b/.test(financePrompt)&&/\b(?:improve|strengthen|manage|increase|stabilize)\b/.test(financePrompt))return"For a small business: 1. Invoice promptly and follow up on overdue receivables. 2. Review a rolling cash forecast each week to spot shortfalls early. 3. Align outflows with inflows by controlling slow-moving inventory and negotiating supplier payment dates.";
+      const carried=composerBoundContinuation(input,prompt);
+      if(carried&&carried.anchor.domain==="finance"&&["depth","continue"].includes(carried.current.followupKind)){
+        const topic=text(carried.anchor.activeTask||carried.anchor.topic||carried.anchor.userText).toLowerCase();
+        if(/\b(?:working capital|cash[- ]?flow)\b/.test(topic))return "A deeper finance check is the cash conversion cycle: inventory days plus receivables days minus payable days. Longer inventory or collection periods tie up liquidity, while supplier payment timing changes when cash leaves. Measure each component, stress-test delayed receipts against committed payments, and compare the resulting cash balance with the minimum reserve.";
+      }
+      // Specific concept questions deserve a substantive explanation rather than
+      // the generic finance menu. Preserve the existing action-plan response above.
+      if(/\bworking capital\b/.test(financePrompt)&&/\bcash[- ]?flow\b/.test(financePrompt))return "Net working capital is current assets minus current liabilities; cash flow is the movement of cash into and out of a business over a period. Inventory and receivables can increase working capital while tying up cash, and payable balances can defer cash outflows. For example, a sale on credit increases receivables immediately but creates cash only when the customer pays.";
+      if(/\bcash[- ]?flow\b/.test(financePrompt)&&/\bforecast(?:s|ing)?\b/.test(financePrompt))return "A cash flow forecast estimates liquidity by period: opening cash plus expected cash inflows minus expected cash outflows equals projected closing cash. Enter receipts when they are expected to arrive, and payments when they are due. Roll the closing balance into the next period and compare a base case with delayed-collection and higher-cost cases to locate potential shortfalls.";
       return"I can help with general business finance. Which should I focus on: cash forecasting, receivables, expenses, pricing, or funding?";
     }
     if(domain==="law"){
