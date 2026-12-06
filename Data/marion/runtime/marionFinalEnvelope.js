@@ -1286,6 +1286,8 @@ function priority9IR2ApplyVisibleReply(output, reply, kind) {
   return out;
 }
 function priority9IR2DisciplineOutput(input, output) {
+  // Pressure shaping is draft-only; preserve canonical signed and denied packets.
+  if (priority9IJProtectedDraft(output)) return output;
   var text = priority9IR2ExtractText(input);
   var kind = priority9IR2PressureKind(text);
   if (!kind) return output;
@@ -1451,6 +1453,8 @@ function priority9IR2AApplyVisibleReply(output, reply, kind){
   return out;
 }
 function priority9IR2AAltPressureSpecificFinal(prompt, candidate){
+  // The same draft-only rule applies to the alternate pressure projection.
+  if (priority9IJProtectedDraft(candidate)) return candidate;
   var source=priority9IR2AExtractText(prompt);
   var kind=priority9IR2APressureKind(source);
   if(!kind) return candidate;
