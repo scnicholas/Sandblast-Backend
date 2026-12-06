@@ -131,7 +131,7 @@ function followupKind(value) {
   if (/^(?:why|why is that|why is that first|why is that the first priority|why does that come first|why does that matter|why is that important)$/.test(n)) return "reason";
   if (/^(?:what could break|what could break if we fix it incorrectly|what breaks if we fix it incorrectly|what can go wrong|what could go wrong|what is the failure mode|what are the failure modes)$/.test(n)) return "failure";
   if (/^(?:what is the safest implementation order|whats the safest implementation order|safest implementation order|what is the safest order|whats the safest order|safest order|implementation order|what order should we use|in what order|how should we implement it|how should this be implemented)$/.test(n)) return "order";
-  if (/^(?:how do we validate that|how should we validate that|how do we test that|how should we test that|what is the validation step|whats the validation step|what test comes next|how do we confirm it worked)$/.test(n)) return "validation";
+  if (/^(?:how do we validate (?:that|this)|how should we validate (?:that|this)|how do we test (?:that|this)|how should we test (?:that|this)|what is the validation step|whats the validation step|what test comes next|how do we confirm it worked)$/.test(n)) return "validation";
   if (/^(?:what is the main risk|whats the main risk|main risk|what are the risks|what is the risk now|risk now|update the risk|what changed|what changed now|pressure check|context check|final check)$/.test(n)) return "pressure";
   if (/^(?:what happens after that|what comes after that|what happens next|and after that|and then|then what happens)$/.test(n)) return "after";
   if (/^(?:what are the tradeoffs|what is the tradeoff|whats the tradeoff|what do we give up|what is the downside|whats the downside)$/.test(n)) return "tradeoff";
@@ -151,8 +151,9 @@ function classifyCurrentTurn(input) {
   const presence = /^(?:marion\s+)?(?:are you there|you there|are you with me|you with me|still there|still with me|can you hear me|are we connected|you online)(?:\s+marion)?$/.test(n);
   const fk = followupKind(raw);
   const lawSignal = /\b(?:law|legal|lawyer|attorney|court|tribunal|lawsuit|sue|liability|negligence|damages|indemnity|contract|agreement|nda|clause|breach|copyright|licen[cs]e|licensing|trademark|patent|jurisdiction|statute|regulation|compliance|privacy law|employment law|severance|wrongful dismissal|defamation|legal risk)\b/.test(n);
-  const technical = /\b(?:bug|error|stack trace|endpoint|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|surgical autopsy|patch|hotfix|syntax|widget|backend|frontend|module|function|payload|manifest|code)\b/.test(n);
-  const technicalFileWork = technical && /\b(?:file|files|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|script|code|payload|manifest|module|function|syntax|patch|hotfix|autopsy|widget|backend|frontend)\b/.test(n);
+  const namedRuntimeFile = /\b(?:marionfinalenvelope|marionbridge) js\b/.test(n);
+  const technical = namedRuntimeFile || /\b(?:bug|error|stack trace|endpoint|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|surgical autopsy|patch|hotfix|syntax|widget|backend|frontend|module|function|payload|manifest|code)\b/.test(n);
+  const technicalFileWork = namedRuntimeFile || technical && /\b(?:file|files|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|script|code|payload|manifest|module|function|syntax|patch|hotfix|autopsy|widget|backend|frontend)\b/.test(n);
   const law = lawSignal && !technicalFileWork;
   const kind = checkin ? "social_checkin" : presence ? "presence_check" : greeting ? "greeting" :
     technicalFileWork ? "technical" : law ? "law" : technical ? "technical" : fk ? "short_followup" : "standard";
