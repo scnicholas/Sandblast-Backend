@@ -6971,6 +6971,10 @@ try{
       module.exports.composeMarionResponse = function(input, routed, state){
         const base = oldCompose.apply(this, arguments);
         const text = H.extractText(input) || H.extractText(routed);
+        // A verified non-law continuation is not a legal follow-up merely because
+        // its serialized routing context contains legal terminology.
+        const continuation = composerBoundContinuation(routed || {}, text);
+        if (continuation && continuation.anchor.domain !== "law") return base;
         if (!H.r18cIsLaw(text, {input,routed,state})) return base;
         return module.exports.marionR18CLawApply(Object.assign({}, H.O(base), {text, input, routed, state}));
       };
@@ -8374,7 +8378,34 @@ try{
   }
   function projectResult(value, args){
     const prompt = extractPrompt(args, value);
-    if (typeof value === "string") return cleanVisibleText(value, args, value, prompt);
+    if (typeof value === "string") {
+      // The legacy selector is a content formatter, not a source of authority.
+      // Resolve verified social turns before applying generic technical/workflow
+      // templates. Do not transform actual failed/denied packets or diagnostics.
+      const lock = require("./privateOperatorBoundaryLock.js");
+      const authority = require("./marionCurrentTurnAuthority.js");
+      const inputs = Array.from(args || []).filter(isObj);
+      const bound = inputs.find(i => {
+        const b = lock.bindingFor(i);
+        return lock.isVerifiedOperatorContext(i) && !b.conflict && b.session && b.turn && i.sessionId === b.session && i.turnId === b.turn;
+      });
+      if (bound && inputs.every(i => {
+        const b = lock.bindingFor(i);
+        return lock.isVerifiedOperatorContext(i) && !b.conflict && b.session === bound.sessionId && b.turn === bound.turnId &&
+          !lock.isDeniedPacket(i) && !lock.isSignedPacket(i);
+      })) {
+        const current = authority.classifyCurrentTurn(bound);
+        // Only the known legacy presence/personality and stale AI/cyber
+        // workflow content is eligible for this replacement; unknown string
+        // outputs, error text and authorization denials remain untouched here.
+        const legacySocial = /^(?:i[’']m (?:here|with you|doing|good|well|steady|present|clear)|still here|yes[, .]|we stay with AI adaptability|AI\/cyber lane active)/i.test(value.trim());
+        if ((current.presence || current.checkin) && current.normalized === authority.classifyCurrentTurn({text:prompt}).normalized &&
+            legacySocial && !/\b(?:denied|blocked|unavailable|diagnostic|error|failure|failed|exception|timeout|forbidden|unauthori[sz]ed|not authori[sz]ed|not allowed|permission|refus(?:ed|al))\b/i.test(value)) {
+          return cleanVisibleText(authority.anchorReply(current).replace(/,\s*Mac\b/gi, ""), args, value, prompt);
+        }
+      }
+      return cleanVisibleText(value, args, value, prompt);
+    }
     if (!isObj(value)) return value;
     const out = Array.isArray(value) ? value.slice() : Object.assign({}, value);
     getVisibleKeys().forEach(function(k){
@@ -10155,6 +10186,8 @@ function composerTechnicalOperationReply(input,prompt) {
   function subject(input,p){const c=O(input.privateRuntimeContext),m=O(input.previousMemory);return T(c.activeSubject||m.activeSubject||m.activeTask||p).replace(/^(?:do\s+)?(?:a\s+)?surgical\s+autopsy\s+(?:on|of)\s+/i,"").replace(/[.!?]+$/g,"").slice(0,240)}
   function technicalReply(p,input){const n=T(p).toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9]+/g," ").trim(),s=subject(input,p)||"the active JavaScript routing repair";
     const operationReply=composerTechnicalOperationReply(input,p);if(operationReply)return operationReply;
+    const carried=composerBoundContinuation(input,p);
+    if(carried && carried.anchor.domain === "technical" && carried.current.followupKind === "next") return carried.authority.technicalSubstantiveReply(carried.current,carried.anchor);
     // Explicit target corrections take precedence over a generic routing template.
     if(/\bsignature validation function\b/.test(n))return "For the signature validation function, hash each visible reply alias and compare it with the canonical reply hash, then verify the signed session and turn bindings. Test a tampered reply and a replay from another session; both must be rejected without signing again.";
     if(/\b(?:marionfinalenvelope js|final envelope module)\b/.test(n))return "For marionFinalEnvelope.js, inspect the order of canonical signing and visible-reply projection. Verify that each alias equals the certified reply, that the session and turn bindings match, and that any post-signature mutation is rejected. Use the original signed response as the regression control.";
@@ -10173,7 +10206,20 @@ function composerTechnicalOperationReply(input,prompt) {
   function normalize(value,reply,input,p,domain,intent){const base=typeof value==="object"&&value?value:{};const activeSubject=subject(input,p);const memory=Object.assign({},O(base.memoryPatch),{activeDomain:domain,activeSubject,activeTask:activeSubject,lastUserText:p,lastAssistantReply:reply,followUpDepth:Number(O(input.privateRuntimeContext).followUpDepth||0),privateRuntimeContract:"nyx.marion.privateRuntime/8.0"});return Object.assign({},base,{ok:true,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,intent,domain,knowledgeDomain:domain,memoryPatch:memory,sessionPatch:Object.assign({},O(base.sessionPatch),memory),privateRuntimeContract:"nyx.marion.privateRuntime/8.0"})}
   function visible(value){return typeof value==="string"?T(value):T(O(value).directReply||O(value).visibleReply||O(value).displayReply||O(value).finalReply||O(value).reply||O(value).text||O(value).message)}
   function generic(value){const r=visible(value);return !r||/\b(?:i have the thread|still with you|i'm with the thread|private runtime is unavailable|did not complete cleanly|technical routing preserved:|immediate technical turn|active code target|ai adaptability|cyber protection|social response pass|system noise out of view)\b/i.test(r)}
-  const wrapped=function(){const args=arguments,input=I(args),p=P(args),isPrivate=privateTurn(input),exp=expected(input,p),anchor=subject(input,"");const apply=v=>{if(!isPrivate)return v;if(greeting(p))return normalize(v,"Hello, Mac. I’m here.",input,p,"general","simple_chat");if(followup(p)&&!anchor&&(!exp||exp==="general"))return normalize(v,"There isn’t a substantive topic active in this new session yet. Tell me what you want to continue or deepen.",input,p,"general","simple_chat");if(exp==="technical"||tech(p,input))return normalize(v,technicalReply(p,input),input,p,"technical","technical_debug");if(exp==="law"&&!legalExplicit(p)&&followup(p))return normalize(v,legalReply(p,input),input,p,"law","domain_question");if(legalExplicit(p)&&generic(v))return normalize(v,legalReply(p,input),input,p,"law","domain_question");return v};const out=original.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out)};
+  const wrapped=function(){const args=arguments,input=I(args),p=P(args),isPrivate=privateTurn(input),exp=expected(input,p),anchor=subject(input,"");const apply=v=>{if(!isPrivate)return v;
+    // Social content emitted as a primitive string is a valid proposal, not a
+    // certified final. Carry it through the same V8 normalization as greetings
+    // instead of discarding it when the following selector expects an object.
+    if(typeof v === "string") {
+      const lock=require("./privateOperatorBoundaryLock.js"), authority=require("./marionCurrentTurnAuthority.js");
+      const b=lock.bindingFor(input), current=authority.classifyCurrentTurn({text:p});
+      if(lock.isVerifiedOperatorContext(input)&&!b.conflict&&b.session&&b.turn&&input.sessionId===b.session&&input.turnId===b.turn &&
+          (current.presence||current.checkin) && !Array.from(args).some(i=>lock.isDeniedPacket(i)||lock.isSignedPacket(i)) &&
+          v===authority.anchorReply(current).replace(/,\s*Mac\b/gi,"")) {
+        return normalize(v,v,input,p,"general",authority.desiredIntent("general",current));
+      }
+    }
+    if(greeting(p))return normalize(v,"Hello, Mac. I’m here.",input,p,"general","simple_chat");if(followup(p)&&!anchor&&(!exp||exp==="general"))return normalize(v,"There isn’t a substantive topic active in this new session yet. Tell me what you want to continue or deepen.",input,p,"general","simple_chat");if(exp==="technical"||tech(p,input))return normalize(v,technicalReply(p,input),input,p,"technical","technical_debug");if(exp==="law"&&!legalExplicit(p)&&followup(p))return normalize(v,legalReply(p,input),input,p,"law","domain_question");if(legalExplicit(p)&&generic(v))return normalize(v,legalReply(p,input),input,p,"law","domain_question");return v};const out=original.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out)};
   try{Object.keys(original).forEach(k=>{wrapped[k]=original[k]})}catch(_){}
   wrapped.__marionUnifiedPrivateRuntimeComposerV8=true;
   api.composeMarionResponse=wrapped;api.run=wrapped;api.default=wrapped;api.MARION_UNIFIED_PRIVATE_RUNTIME_COMPOSER_VERSION="nyx.marion.privateRuntime.composer/8.0";
@@ -10221,6 +10267,8 @@ function composerTechnicalOperationReply(input,prompt) {
     if(realWorldCognitive(prompt))return"Before Marion interacts with real-world systems, the architecture needs a strict observe–analyze–recommend boundary, verified sensor provenance, confidence thresholds, human approval for consequential actions, reversible controls, audit logs, privacy limits, and an emergency shutdown path. I would begin with read-only observation in a sandbox, validate recommendations against independent evidence, then expand access only after repeated safety and reliability tests.";
     if(domain==="technical"){
       const operationReply=composerTechnicalOperationReply(input,prompt);if(operationReply)return operationReply;
+      const carried=composerBoundContinuation(input,prompt);
+      if(carried && carried.anchor.domain === "technical" && carried.current.followupKind === "next") return carried.authority.technicalSubstantiveReply(carried.current,carried.anchor);
       const profile=obj(input.interactionCalibration);
       if(!kind&&profile.directness==="high")return"Fix current-turn domain precedence first. Lock the explicit technical request before merging historical state, then prevent every later layer from replacing that domain or subject.";
       if(kind==="deepen")return`The deeper defect to inspect in ${subject} is state mutation timing. The current-turn domain must be resolved before historical memory, legal metadata, or final-envelope shaping can modify the response. Add an assertion at each handoff so the selected domain cannot change after routing.`;
