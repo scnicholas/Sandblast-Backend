@@ -10288,11 +10288,16 @@ function composerTechnicalOperationReply(input,prompt) {
     }
     if(domain==="finance"){
       const financePrompt=text(prompt).toLowerCase();
+      // Concept-level guidance only; no claim to have inspected financial records.
+      if(/\bcash conversion cycle\b/.test(financePrompt))return "The cash conversion cycle measures how long operating cash is tied up: days inventory outstanding plus days sales outstanding (receivables) minus days payables outstanding (DPO). To calculate it for a business, provide average inventory, receivables and payables, sales and cost of goods sold for the same period, and the period length. Without those figures, a company-specific result cannot be established.";
+      if(/\bcash balance\b/.test(financePrompt))return "To establish a current cash balance, provide the latest reconciled bank and cash account balances and their dates, accounting for outstanding deposits and payments. Without those figures I cannot establish your current balance. A cash flow forecast is not a substitute for reconciled cash.";
+      if(/\bliquidity risk\b/.test(financePrompt))return "Liquidity risk is the risk that available cash and accessible funding cannot cover obligations when due. Compare expected cash receipts and available reserves with scheduled payments, including debt service, payroll and suppliers. Stress-test delayed collections and higher outflows; without actual figures, the size of any shortfall is unknown.";
+
       if(/\bcash[-\s]?flow\b/.test(financePrompt)&&/\b(?:improve|strengthen|manage|increase|stabilize)\b/.test(financePrompt))return"For a small business: 1. Invoice promptly and follow up on overdue receivables. 2. Review a rolling cash forecast each week to spot shortfalls early. 3. Align outflows with inflows by controlling slow-moving inventory and negotiating supplier payment dates.";
       const carried=composerBoundContinuation(input,prompt);
       if(carried&&carried.anchor.domain==="finance"&&["depth","continue"].includes(carried.current.followupKind)){
         const topic=text(carried.anchor.activeTask||carried.anchor.topic||carried.anchor.userText).toLowerCase();
-        if(/\b(?:working capital|cash[- ]?flow)\b/.test(topic))return "A deeper finance check is the cash conversion cycle: inventory days plus receivables days minus payable days. Longer inventory or collection periods tie up liquidity, while supplier payment timing changes when cash leaves. Measure each component, stress-test delayed receipts against committed payments, and compare the resulting cash balance with the minimum reserve.";
+        if(/\b(?:working capital|cash[- ]?flow)\b/.test(topic))return "A deeper finance check is the cash conversion cycle: days inventory outstanding plus days sales outstanding (receivables) minus days payables outstanding (DPO). Longer inventory or collection periods tie up liquidity, while supplier payment timing changes when cash leaves. Measure each component, stress-test delayed receipts against committed payments, and compare the resulting cash balance with the minimum reserve.";
       }
       // Specific concept questions deserve a substantive explanation rather than
       // the generic finance menu. Preserve the existing action-plan response above.
