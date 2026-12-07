@@ -10165,7 +10165,21 @@ function composerBoundContinuation(input, prompt) {
 }
 function composerTechnicalOperationReply(input,prompt) {
   const context=composerBoundContinuation(input,prompt);
-  return context && context.anchor.domain === "technical" ? context.authority.technicalReasoningOperation(context.current,context.anchor) : "";
+  if (!context || context.anchor.domain !== "technical") return "";
+  const explicit = context.authority.technicalReasoningOperation(context.current,context.anchor);
+  if (explicit) return explicit;
+  const prior = safeStr(context.anchor.assistantReply).toLowerCase();
+  const kind = context.current.followupKind;
+  // Reuse the subject-specific diagnostic operations on accepted prior work.
+  // Explicit operations keep precedence over implicit continuation.
+  if (!["depth","continue","next","after"].includes(kind) || !prior) return "";
+  let operation = "";
+  if (/\bacceptance criterion for\b/.test(prior)) return "";
+  if (/\bto disprove the\b/.test(prior)) operation = "acceptance";
+  else if (/\b(?:the most important dependency for|state-commit timing|state mutation timing)\b/.test(prior)) operation = "falsification";
+  else if (/\b(?:rollback strategy for|if validation fails for)\b/.test(prior) && ["next","after"].includes(kind)) operation = "acceptance";
+  else if (/\b(?:marionbridge|marion bridge|bridge)\b/.test(safeStr(context.anchor.technicalTarget||context.anchor.activeTask||context.anchor.topic).toLowerCase())) operation = "dependency";
+  return operation ? context.authority.technicalReasoningOperation({...context.current,followupKind:operation},context.anchor) : "";
 }
 
 /* MARION_UNIFIED_PRIVATE_RUNTIME_COMPOSER_V8_START */
@@ -10297,6 +10311,29 @@ function composerTechnicalOperationReply(input,prompt) {
       const carried=composerBoundContinuation(input,prompt);
       if(carried&&carried.anchor.domain==="finance"&&["depth","continue"].includes(carried.current.followupKind)){
         const topic=text(carried.anchor.activeTask||carried.anchor.topic||carried.anchor.userText).toLowerCase();
+        // Advance from the last accepted analysis, not from the number of turns.
+        // This is a bounded conceptual workflow, not a claim to have financial records.
+        const prior=text(carried.anchor.assistantReply).toLowerCase();
+        const cashTopic=/\b(?:working capital|cash[- ]?flow|liquidity risk)\b/.test(topic);
+        if(cashTopic && prior){
+          if(/\bminimum cash threshold\b/.test(prior) || /\bcollection stress scenario\b/.test(prior) || /\bforecast sensitivity scenario\b/.test(prior)){
+            return "To turn the finance analysis into a decision, measure opening cash, dated receivables and committed supplier payments. Set a minimum cash reserve and compare the lowest projected balance against that threshold. If a shortfall appears, quantify the gap and its date before choosing funding or payment adjustments. Without those data, the size and timing of the gap remain unknown.";
+          }
+          if(/\b(?:size and timing of the gap remain unknown|further financial conclusions require)\b/.test(prior)){
+            return "Further financial conclusions require the dated cash forecast, receivables aging, payment schedule and approved reserve. Which of those figures can you provide? Without them, selecting a funding amount or claiming a liquidity improvement would be speculative.";
+          }
+          if(/\bcash conversion cycle\b/.test(prior)){
+            return "A collection stress scenario connects the cash conversion cycle to cash flow: move expected receivables receipts into a later period while retaining committed payment dates. Recalculate the lowest cash balance and compare the change with the base case. This separates a collection timing problem from a sustained cash deficit; actual receipt and payment dates are required to quantify sensitivity.";
+          }
+          if(/\bforecast(?:ing|s)?\b/.test(topic)){
+            if(/\breconcile forecast inputs\b/.test(prior)) return "Build a forecast sensitivity scenario by delaying uncertain receipts and increasing variable outflows separately, then combining both changes. Compare projected cash balances by period against the base forecast to isolate which assumption drives the shortfall. Actual forecast inputs are needed to quantify it.";
+            return "Reconcile forecast inputs before relying on projected cash: compare opening cash with reconciled accounts, separate contracted receipts from uncertain sales, and match outflows to due dates. Compare prior forecasts with actual collections to identify timing bias. That provides a defensible basis for scenario analysis rather than assuming every sale is cash.";
+          }
+          if(/\bliquidity risk\b/.test(topic)){
+            if(/\bliquidity maturity schedule\b/.test(prior)) return "A forecast sensitivity scenario tests liquidity under delayed cash collections, higher outflows or unavailable credit. Recalculate each dated cash balance with those assumptions and identify the first period of unmet obligations. No actual shortfall can be established without the payment schedule and available cash.";
+            return "Construct a liquidity maturity schedule: group cash receipts and mandatory payments by due date, separate unrestricted cash from conditional credit, and identify gaps before the next available inflow. This exposes timing mismatches that a period-end balance can conceal. Actual amounts and dates are needed to quantify exposure.";
+          }
+        }
         if(/\b(?:working capital|cash[- ]?flow)\b/.test(topic))return "A deeper finance check is the cash conversion cycle: days inventory outstanding plus days sales outstanding (receivables) minus days payables outstanding (DPO). Longer inventory or collection periods tie up liquidity, while supplier payment timing changes when cash leaves. Measure each component, stress-test delayed receipts against committed payments, and compare the resulting cash balance with the minimum reserve.";
       }
       // Specific concept questions deserve a substantive explanation rather than
