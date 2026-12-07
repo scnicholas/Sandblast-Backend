@@ -384,11 +384,11 @@ function technicalReasoningOperation(current, anchor) {
   const n = norm(subject);
   const profiles = [
     [/\b(?:final envelope|marionfinalenvelope|signature|projection|transport)\b/, {
-      label:"signed response projection", boundary:"response certification", upstream:"composer candidate", downstream:"signed response and visible aliases",
+      label:"signed response projection module", boundary:"response certification", upstream:"composer candidate", downstream:"signed response and visible aliases",
       hypothesis:"a reply is changed between certification and projection", invariant:"every visible alias and the signed reply hash agree with the current session and turn",
       alternative:"repair the pre-signing candidate or remove the post-signing rewrite", control:"a known valid signed reply and a deliberately altered alias", rollback:"the envelope projection code and its signature-contract tests"}],
     [/\b(?:bridge|marionbridge|handoff)\b/, {
-      label:"Bridge repair", boundary:"Bridge handoff", upstream:"normalized request and verified previous-memory record", downstream:"composer and response certification",
+      label:"Bridge runtime repair", boundary:"Bridge request transfer", upstream:"normalized request and verified previous-memory record", downstream:"composer and response certification",
       hypothesis:"the handoff loses an accepted context field or changes the turn binding", invariant:"session, turn and selected domain match at each handoff",
       alternative:"repair the original argument mapping or remove duplicate handoff transformation", control:"an authenticated multi-turn request and a mismatched-session request", rollback:"the Bridge argument mapping and its continuity tests"}],
     [/\b(?:law routing|router|routing|intent router|domain router)\b/, {
@@ -448,7 +448,7 @@ function technicalSubstantiveReply(current, anchor) {
       after: "After router precedence is stable, move to atomic state persistence, then final-envelope domain validation, and finish with long-session stress tests. Do not tune personality or latency until semantic continuity is clean.",
       tradeoff: "A stronger domain lock improves continuity but can make real topic changes harder to detect. Balance it by allowing explicit current-language signals to override the anchor immediately, while ambiguous follow-ups inherit only the latest verified substantive task.",
       location: "Inspect the first function that merges routed output with previousMemory or session state. The defect is where remembered domain fields can overwrite the current classification before the route lock is finalized.",
-      next: "Start by classifying the current user text before any remembered law fields are merged. Then permit memory updates only after a trusted final reply. That sequence removes the source of stale-law resurrection rather than patching its symptoms."
+      next: "Start by correcting router precedence: classify the current user text before any remembered law fields are merged. Then permit memory updates only after a trusted final reply. That sequence removes the source of stale-law resurrection rather than patching its symptoms."
     };
     if (replies[kind]) return replies[kind];
     return "The first concrete defect to inspect is precedence. Confirm that the current prompt is classified before remembered law or domain fields are merged, then verify that only an accepted final response updates session memory.";
@@ -794,7 +794,7 @@ function replyFrom(value) {
 
 function anchorReply(current) {
   if (current.technicalFileWork) return technicalSubstantiveReply(current, { userText: current.raw, activeTask: current.raw, topic: current.raw, domain: "technical" });
-  if (current.checkin) return "I’m doing well, Mac. I’m here, focused, and with you. How are you doing?";
+  if (current.checkin) return "I’m doing well, Mac. I’m here, focused, and with you.";
   if (current.presence) return "I’m here, Mac. I’m with you.";
   const n = current.normalized;
   if (/\bgood morning\b|^morning\b/.test(n)) return "Good morning, Mac. I’m here with you.";
