@@ -180,7 +180,7 @@ function explicitDomainFromText(value) {
   if (c.technicalFileWork || c.technical) return "technical";
   if (c.law) return "law";
   const n = c.normalized;
-  if (/\b(?:finance|financial|cash flow|cashflow|balance sheet|income statement|working capital|investment|portfolio|liquidity|debt service|budgeting|profit margin)\b/.test(n)) return "finance";
+  if (/\b(?:finance|financial|cash flow|cashflow|cash conversion cycle|cash balance|balance sheet|income statement|working capital|investment|portfolio|liquidity|debt service|budgeting|profit margin)\b/.test(n)) return "finance";
   if (/\b(?:business|revenue|sales|advertising|marketing|sponsor|monetize|strategy|funding)\b/.test(n)) return "business";
   if (/\b(?:sad|stressed|overwhelmed|anxious|hurt|alone|frustrated|panic|grief)\b/.test(n)) return "emotional";
   if (/\b(?:who are you|your role|identity|what are you)\b/.test(n)) return "identity";
