@@ -858,7 +858,9 @@ module.exports.default = module.exports;
       safe.followupDepth=Number.isFinite(anchor.followupDepth)?anchor.followupDepth:0;
       safe.trustedFinal=true;safe.noOlderDomainOverride=true;safe.updatedAt=Date.now();
       entry.record.anchor=Object.freeze(safe);
-    }else if(!current.shortFollowup){entry.record.anchor=null;}
+    // A certified social turn changes the visible reply, not the last substantive task.
+    // Explicit resets have already replaced the record at begin; never recreate it here.
+    }else if(!current.shortFollowup&&!current.anchor){entry.record.anchor=null;}
     entry.record.committed=entry.sequence;entry.record.at=Date.now();
     return true;
   }
