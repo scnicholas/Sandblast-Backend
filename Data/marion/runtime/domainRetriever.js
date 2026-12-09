@@ -20,9 +20,10 @@
  */
 
 const fs = require("fs");
+const technicalInventory = require("./technicalKnowledgeInventory.js");
 const path = require("path");
 
-const VERSION = "domainRetriever v1.5.0 PRIORITY2-RETRIEVER-COHESION-HARDENING + BUSINESS-STRATEGY-ALIAS-COMPAT + INDEX-COHESION + REGISTRY-PATH-ALIGNMENT + DATA-DOMAINS-ROOT-LOCK + DOMAIN-ISOLATION-GUARD";
+const VERSION = "PUBLIC-MARION-IDENTITY-NONRETRIEVAL-COHESION-R1 + domainRetriever v1.5.0 PRIORITY2-RETRIEVER-COHESION-HARDENING + BUSINESS-STRATEGY-ALIAS-COMPAT + INDEX-COHESION + REGISTRY-PATH-ALIGNMENT + DATA-DOMAINS-ROOT-LOCK + DOMAIN-ISOLATION-GUARD";
 const RUNTIME_ROOT = __dirname;
 const MARION_ROOT = path.resolve(RUNTIME_ROOT, "..");
 const DATA_ROOT = path.resolve(MARION_ROOT, "..");
@@ -77,7 +78,7 @@ const DOMAIN_ALIASES = Object.freeze({
   strategy: "strategy",
   strat: "strategy",
 
-  technical: "general",
+  technical: "technical",
   command_routing: "general",
   guardian_pipeline: "general",
   domain_concierge: "general",
@@ -96,6 +97,7 @@ const CANONICAL_DOMAINS = Object.freeze([
   "ai",
   "marketing",
   "strategy",
+  "technical",
   "general"
 ]);
 
@@ -111,6 +113,7 @@ const REQUIRED_HEALTH_DOMAINS = Object.freeze([
 const OPTIONAL_HEALTH_DOMAINS = Object.freeze([
   "marketing",
   "strategy",
+  "technical",
   "general"
 ]);
 
@@ -123,6 +126,7 @@ const DOMAIN_FOLDER_CANDIDATES = Object.freeze({
   ai: Object.freeze(["ai", "AI"]),
   marketing: Object.freeze(["marketing", "Marketing"]),
   strategy: Object.freeze(["strategy", "Strategy"]),
+  technical: Object.freeze(["technical"]),
   general: Object.freeze(["general", "General", "core", "Core"])
 });
 
@@ -143,7 +147,7 @@ function _uniqStrings(values) {
 
 function _canonicalDomain(value) {
   const raw = _lower(value || "general").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-  return DOMAIN_ALIASES[raw] || raw || "general";
+  return Object.prototype.hasOwnProperty.call(DOMAIN_ALIASES,raw) ? DOMAIN_ALIASES[raw] : (raw || "general");
 }
 
 function _exists(filePath) {
@@ -179,6 +183,10 @@ function _safeResolveUnderRoot(rootPath, candidate) {
   const root = path.resolve(rootPath || "");
   const resolved = path.resolve(candidate || "");
   if (!root || !resolved || !_isInsideRoot(resolved, root)) return "";
+  try {
+    if (!_isInsideRoot(fs.realpathSync(resolved), fs.realpathSync(root))) return "";
+    if (fs.lstatSync(root).isSymbolicLink() || fs.lstatSync(resolved).isSymbolicLink()) return "";
+  } catch (_) { return ""; }
   return resolved;
 }
 
@@ -259,6 +267,7 @@ function _registryKnowledgePack(domain) {
 }
 
 function _registryDomainReady(domain) {
+  if(_canonicalDomain(domain)==="technical") return !!(registryMod && _registryWiringStatus("technical").ready === true);
   if (!registryMod) return false;
   try {
     if (typeof registryMod.hasDomain === "function" && !registryMod.hasDomain(domain)) return false;
@@ -330,6 +339,7 @@ function _candidateRoots(domain) {
 
 function _selectDomainRoot(domain) {
   const key = _canonicalDomain(domain);
+  if(key === "technical"){const t=technicalInventory.load();return {domain:key,root:t.root,source:"verified_technical_inventory",candidates:[{root:t.root,source:"verified_technical_inventory"}]};}
   const candidates = _candidateRoots(key);
   for (const candidate of candidates) {
     if (_isDir(candidate.root)) {
@@ -490,14 +500,15 @@ function _loadRegistryPackRecords(domain, root) {
   const files = [];
 
   function pushPayload(payload, fileName) {
+    if (!fileName || !root || !_safeResolveUnderRoot(root, _normalizeRegistryPath(fileName))) return;
     const extracted = _extractRecordsFromPayload(payload);
     for (let idx = 0; idx < extracted.length; idx += 1) {
       records.push({
-        __file: fileName || "registry_pack",
+        ..._safeObj(extracted[idx]),
+        __file: fileName,
         __index: idx,
         __sourceMode: "registry_pack",
-        __domainKey: domain,
-        ..._safeObj(extracted[idx])
+        __domainKey: domain
       });
     }
     if (fileName) files.push(fileName);
@@ -527,6 +538,10 @@ function _loadRegistryPackRecords(domain, root) {
 }
 
 function _loadDomainRecords(domain, options = {}) {
+  if(_canonicalDomain(domain)==="technical"){
+    const t=technicalInventory.load();const ok=t.ok && _registryDomainReady("technical");
+    return {records:ok?t.records.map((r,i)=>({...r,__file:t.file,__index:i,__sourceMode:"verified_inventory",__domainKey:"technical"})):[],diagnostics:{ok,domainKey:"technical",supported:true,resolvedRoot:t.root,rootSource:"verified_technical_inventory",manifestLoaded:ok,manifestPath:t.manifestPath,filesAttempted:1,filesLoaded:ok?1:0,registryPackLoaded:ok,registryPackFiles:ok?1:0,sourceMode:"verified_inventory",failClosed:!ok,errors:ok?[]:[{error:t.error||"registry_not_ready"}]}};
+  }
   const allowGeneralFallback = options.allowGeneralFallback === true;
   const config = _domainConfig(domain, allowGeneralFallback);
 
@@ -627,11 +642,11 @@ function _loadDomainRecords(domain, options = {}) {
       diagnostics.filesLoaded += 1;
       extracted.forEach((record, idx) => {
         records.push({
+          ..._safeObj(record),
           __file: safePath,
           __index: idx,
           __sourceMode: sourceMode,
-          __domainKey: config.domain,
-          ..._safeObj(record)
+          __domainKey: config.domain
         });
       });
     } catch (err) {
@@ -639,9 +654,12 @@ function _loadDomainRecords(domain, options = {}) {
     }
   }
 
-  diagnostics.ok = records.length > 0;
+  const isolated = records.filter(record => !record.domain || _canonicalDomain(record.domain) === config.domain);
+  if (isolated.length !== records.length) diagnostics.crossDomainBlocked = true;
+  diagnostics.ok = isolated.length > 0;
+  diagnostics.failClosed = !diagnostics.ok;
   diagnostics.healthStatus = diagnostics.ok ? "ready" : "degraded";
-  return { records, diagnostics };
+  return { records: isolated, diagnostics };
 }
 
 function _candidateTerms(record = {}) {
@@ -801,6 +819,7 @@ function _normalizeEvidence(record, domain, scoreBundle, idx) {
     emotionalRelevance: Number.isFinite(Number(normalizedRecord.emotionalRelevance)) ? _clamp(Number(normalizedRecord.emotionalRelevance)) : 0.15,
     metadata: {
       domainConfidence: _evidenceConfidenceProfile(scoreBundle, domainKey),
+      ...(domainKey === "technical" ? {provenance:normalizedRecord.provenance,applicability:normalizedRecord.applicability,executionAuthorized:false} : {}),
       reasons: scoreBundle.reasons,
       overlap: scoreBundle.overlap,
       file: normalizedRecord.__file || null,
@@ -812,7 +831,10 @@ function _normalizeEvidence(record, domain, scoreBundle, idx) {
   };
 }
 
-async function retrieveDomain(input = {}) {
+async function retrieveDomain(input = {}, text, options = {}) {
+  // The Round4 callers use (domain, prompt, options); preserve object callers.
+  if(typeof input === "string") input = {..._safeObj(options), ..._safeObj(text), domain:input, query:typeof text === "string" ? text : _trim(_safeObj(text).query || _safeObj(text).text || _safeObj(text).prompt || _safeObj(text).userText)};
+  input = _safeObj(input);
   const query = _trim(input.query || input.text || input.userQuery);
   const domain = _canonicalDomain(input.domain || input.requestedDomain || input.knowledgeDomain || "general") || "general";
   const maxMatches = Math.max(1, Math.min(25, Number(input.maxMatches) || 5));
@@ -843,6 +865,7 @@ async function retrieveDomain(input = {}) {
   if (!records.length) return [];
 
   return records
+    .filter(record => domain !== "technical" || technicalInventory.match(query,record))
     .map((record) => ({ record: _safeObj(record), scoreBundle: _scoreRecord(query, _safeObj(record), domain, input) }))
     .filter((item) => item.scoreBundle.score > 0)
     .sort((a, b) => (b.scoreBundle.score - a.scoreBundle.score) || (Number(_safeObj(b.record).confidence || 0) - Number(_safeObj(a.record).confidence || 0)))
@@ -913,7 +936,7 @@ function getHealth(options = {}) {
       business_strategy: "strategy",
       advertising: "marketing",
       sponsorship: "marketing",
-      technical: "general",
+      technical: "technical",
       command_routing: "general",
       protective_escalation: "general"
     },
@@ -1026,3 +1049,64 @@ function r18abEnhanceRetrieverResult(result, domain, text){
 })();
 // R18AB_AI_CYBER_RETRIEVER_HARDENING_END
 
+
+
+/* MARION_ROUND4_MULTIDOMAIN_RETRIEVER_V1_START */
+(function(){"use strict";try{const md=require("./marionRound4DomainIntegration.js");const api=module.exports;if(!api||api.__marionRound4MultiDomainRetrieverV1)return;api.retrieveDomains=async function(input,options={}){const plan=md.build(input,options);const domains=plan.domains.length?plan.domains:[md.canonical(options.domain)].filter(Boolean);const results=[];for(const domain of domains.slice(0,6)){try{const fn=typeof api.retrieveDomain==="function"?api.retrieveDomain:api.retrieve;const value=await Promise.resolve(fn.call(api,domain,input,Object.assign({},options,{domain,allowGeneralFallback:false})));results.push({domain,ok:Array.isArray(value)?value.length>0:!!(value&&value.ok),result:value});}catch(err){results.push({domain,ok:false,error:err&&err.message?String(err.message):"retrieval_failed"});}}return {version:md.VERSION,primaryDomain:plan.primaryDomain,secondaryDomains:plan.secondaryDomains,domains,results,domainIsolationRequired:true,noCrossDomainBleed:true,partialFailureAllowed:true,executionAuthorized:false,noUserFacingDiagnostics:true};};api.buildRound4RetrievalPlan=function(input,options){return md.build(input,options);};api.__marionRound4MultiDomainRetrieverV1=true;}catch(_){}})();
+/* MARION_ROUND4_MULTIDOMAIN_RETRIEVER_V1_END */
+
+
+/* MARION_ROUND4_BOUNDED_RETRIEVAL_V2_START */
+(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4BoundedRetrievalV2)return;let md=null;try{md=require("./marionRound4DomainIntegration.js")}catch(_){return}const V="nyx.marion.round4.boundedRetrieval/2.0";
+function timeout(ms,label){return new Promise(resolve=>setTimeout(()=>resolve({__timeout:true,error:label||"domain_budget_exceeded"}),ms));}
+api.retrieveDomains=async function(input,options={}){const plan=md.build(input,options),started=Date.now(),fn=typeof api.retrieveDomain==="function"?api.retrieveDomain:api.retrieve;if(typeof fn!=="function")return {version:V,...plan,results:[],degraded:true,error:"retriever_unavailable",elapsedMs:Date.now()-started};const jobs=plan.domains.map(domain=>Promise.race([Promise.resolve().then(()=>fn.call(api,domain,input,Object.assign({},options,{domain,allowGeneralFallback:false,maxResults:Math.min(4,Number(options.maxResults)||4),maxWalkDepth:Math.min(2,Number(options.maxWalkDepth)||2)}))).then(result=>({domain,ok:Array.isArray(result)?result.length>0:!!(result&&result.ok),result})).catch(err=>({domain,ok:false,error:err&&err.message?String(err.message):"retrieval_failed"})),timeout(plan.perDomainBudgetMs).then(v=>({domain,ok:false,timedOut:true,error:v.error}))]));const aggregate=Promise.all(jobs);const results=await Promise.race([aggregate,timeout(plan.totalBudgetMs,"total_retrieval_budget_exceeded")]);const finalResults=Array.isArray(results)?results:plan.domains.map(domain=>({domain,ok:false,timedOut:true,error:results.error}));return {version:V,primaryDomain:plan.primaryDomain,secondaryDomains:plan.secondaryDomains,domains:plan.domains,results:finalResults,successfulDomains:finalResults.filter(x=>x.ok).map(x=>x.domain),failedDomains:finalResults.filter(x=>!x.ok).map(x=>x.domain),degraded:finalResults.some(x=>!x.ok),partialFailureAllowed:true,domainIsolationRequired:true,noCrossDomainBleed:true,recomputeProhibited:true,executionAuthorized:false,noUserFacingDiagnostics:true,elapsedMs:Date.now()-started,budgetMs:plan.totalBudgetMs};};
+api.MARION_ROUND4_BOUNDED_RETRIEVAL_VERSION=V;api.__marionRound4BoundedRetrievalV2=true;
+})();
+/* MARION_ROUND4_BOUNDED_RETRIEVAL_V2_END */
+
+
+/* MARION_ROUND4_PAIR_RETRIEVAL_V1_START */
+(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4PairRetrievalV1)return;let pc=null;try{pc=require("./marionRound4PairCohesion.js")}catch(_){return}const original=typeof api.retrieveDomains==="function"?api.retrieveDomains:null;api.retrieveRound4Pair=async function(input,options){const prompt=typeof input==="string"?input:(input&&typeof input==="object"?(input.prompt||input.text||input.message||input.userText||""):""),plan=pc.build(prompt,options),opts=Object.assign({allowGeneralFallback:false,domainIsolationRequired:true,noCrossDomainBleed:true,partialFailureAllowed:true,perDomainBudgetMs:225,totalBudgetMs:600},options||{});if(!original)return{ok:true,partial:true,results:[],plan,executionAuthorized:false};let timer;try{return await Promise.race([Promise.resolve(original.call(api,plan.domains,Object.assign({},opts,{prompt}))).then(results=>({ok:true,results,plan,partial:false,executionAuthorized:false})),new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:true,partial:true,timedOut:true,results:[],plan,executionAuthorized:false}),opts.totalBudgetMs)})])}finally{if(timer)clearTimeout(timer)}};api.MARION_ROUND4_PAIR_RETRIEVAL_VERSION=pc.VERSION;api.__marionRound4PairRetrievalV1=true;}());
+/* MARION_ROUND4_PAIR_RETRIEVAL_V1_END */
+
+
+/* MARION_ROUND43_BOUNDED_RETRIEVAL_V1_START */
+(function(){
+"use strict";
+const api=module.exports;
+if(!api||api.__round43BoundedRetrieval)return;
+const VERSION="nyx.marion.round4.3.boundedRetrieval/1.0";
+function t(v){try{return String(v==null?"":v).replace(/\s+/g," ").trim()}catch(_){return""}}
+function prompt(v){if(typeof v==="string")return t(v);if(!v||typeof v!=="object")return"";return t(v.prompt||v.text||v.userText||v.message||v.query||"")}
+function plan(q){
+ const s=t(q).toLowerCase();
+ const law=/\b(licens|rights|contract|jurisdiction|legal|law|privacy|compliance|regulat|copyright)\b/.test(s);
+ const fin=/\b(advertis|revenue|financial|finance|tax|currency|cash flow|forecast|recognition|payment)\b/.test(s);
+ const intl=/\b(international|internationally|territor|country|cross[- ]border|expand)\b/.test(s);
+ const eng=/\b(rewrite|wording|clear|clarity|persuasive|tone|message|english)\b/.test(s);
+ const psy=/\b(psycholog|pressure|manipulat|coerc|persuasion|emotion|behavior)\b/.test(s);
+ const six=/\b(all six|six[- ]domain|launch[- ]readiness|psychology.*english.*ai.*cyber.*law.*finance)\b/.test(s);
+ if(law&&fin&&intl)return{mode:"law_finance_pair",domains:["law","finance"],budgetMs:500};
+ if(eng&&psy)return{mode:"english_psychology_pair",domains:["english","psychology"],budgetMs:450};
+ if(six)return{mode:"six_domain_certification",domains:["ai","cyber","law","finance","psychology","english"],budgetMs:700};
+ return null;
+}
+const original=typeof api.retrieveDomains==="function"?api.retrieveDomains:null;
+api.retrieveRound43Domains=async function(input,options={}){
+ const p=plan(prompt(input));
+ if(!p)return original?original.call(api,input,options):{ok:false,unsupported:true,results:[]};
+ const opts=Object.assign({allowGeneralFallback:false,domainIsolationRequired:true,noCrossDomainBleed:true,partialFailureAllowed:true,totalBudgetMs:p.budgetMs,perDomainBudgetMs:Math.max(100,Math.floor(p.budgetMs/p.domains.length))},options||{});
+ if(!original)return{ok:true,partial:true,results:[],plan:p,executionAuthorized:false};
+ let timer;
+ try{
+  return await Promise.race([
+   Promise.resolve(original.call(api,p.domains,Object.assign({},opts,{prompt:prompt(input)}))).then(results=>({ok:true,partial:false,results,plan:p,executionAuthorized:false})),
+   new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:true,partial:true,timedOut:true,results:[],plan:p,executionAuthorized:false}),opts.totalBudgetMs)})
+  ]);
+ }finally{if(timer)clearTimeout(timer)}
+};
+api.buildRound43RetrievalPlan=plan;
+api.MARION_ROUND43_BOUNDED_RETRIEVAL_VERSION=VERSION;
+api.__round43BoundedRetrieval=true;
+}());
+/* MARION_ROUND43_BOUNDED_RETRIEVAL_V1_END */
