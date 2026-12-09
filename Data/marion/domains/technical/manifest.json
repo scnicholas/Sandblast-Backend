@@ -1,0 +1,11 @@
+{
+  "domain": "technical",
+  "domainVersion": "1.0.0",
+  "schema": "marion.technical.inventory/1",
+  "files": [
+    {
+      "path": "knowledge.json",
+      "sha256": "b3aa68370f6f272fc5e3023c21481639c35857fcac509671c8e30c0312f38d54"
+    }
+  ]
+}
