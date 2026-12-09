@@ -38,6 +38,7 @@
  */
 
 const fs = require("fs");
+const technicalInventory = require("../Data/marion/runtime/technicalKnowledgeInventory.js");
 const path = require("path");
 
 const DEFAULT_ROOT = path.join(process.cwd(), "knowledge");
@@ -64,6 +65,8 @@ function safeLower(x) {
 
 function tryReadJson(absPath) {
   try {
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile() || stat.size > 2*1024*1024) return null;
     const raw = fs.readFileSync(absPath, "utf8");
     return JSON.parse(raw);
   } catch (_) {
@@ -137,6 +140,7 @@ function addToMapSet(map, key, val) {
 // -------------------------
 const LANE_ALLOW = new Set([
   "general",
+  "technical",
   "music",
   "roku",
   "radio",
@@ -205,7 +209,7 @@ const DOMAIN_ALIASES = {
 function normalizeDomain(domainRaw) {
   const s = safeLower(domainRaw);
   if (!s) return "";
-  return DOMAIN_ALIASES[s] || s;
+  return Object.prototype.hasOwnProperty.call(DOMAIN_ALIASES,s) ? DOMAIN_ALIASES[s] : (/^[a-z0-9][a-z0-9_-]*$/.test(s) && !["constructor","prototype"].includes(s) ? s : "");
 }
 
 // -------------------------
@@ -368,7 +372,7 @@ class KnowledgeRegistry {
     this.rootDir = rootDir || DEFAULT_ROOT;
 
     // domain -> { manifest, docs:[], index: Map(token -> Set(docId)), stats:{} }
-    this.domains = {};
+    this.domains = Object.create(null);
 
     // global token index (optional speed-up when searching "all")
     this.globalIndex = new Map(); // token -> Set(docId)
@@ -386,7 +390,7 @@ class KnowledgeRegistry {
 
   // Load all domains found under rootDir
   loadAll() {
-    this.domains = {};
+    this.domains = Object.create(null);
     this.globalIndex = new Map();
     this.loadErrors = [];
     this.stats = { domains: 0, docs: 0, tokens: 0, globalTokens: 0 };
@@ -414,6 +418,7 @@ class KnowledgeRegistry {
   reloadDomain(domainRaw) {
     const domain = normalizeDomain(domainRaw);
     if (!domain) return { ok: false, error: "missing_domain" };
+    if(domain === "technical"){const t=technicalInventory.load();return {ok:t.ok,domain,error:t.error||null};}
 
     // Remove old domain docs from global index (cheap but safe)
     const existing = this.domains[domain];
@@ -433,6 +438,7 @@ class KnowledgeRegistry {
       }
     }
 
+    delete this.domains[domain];
     // Attempt to load from disk again (dir may not match domain name)
     // Strategy:
     // - Try folder "domain"
@@ -441,7 +447,7 @@ class KnowledgeRegistry {
     if (fileExists(path.join(directDir, "manifest.json"))) {
       this._loadDomain(domain);
       this.loadedAt = Date.now();
-      return { ok: true, domain, reloadedAt: this.loadedAt };
+      return { ok: !!this.domains[domain], domain, reloadedAt: this.loadedAt, ...(!this.domains[domain]?{error:"domain_load_failed"}:{}) };
     }
 
     // fallback scan
@@ -454,7 +460,7 @@ class KnowledgeRegistry {
         if (md === domain) {
           this._loadDomain(d);
           this.loadedAt = Date.now();
-          return { ok: true, domain, reloadedAt: this.loadedAt, dir: d };
+          return { ok: !!this.domains[domain], domain, reloadedAt: this.loadedAt, dir: d, ...(!this.domains[domain]?{error:"domain_load_failed"}:{}) };
         }
       }
     }
@@ -470,6 +476,7 @@ class KnowledgeRegistry {
     try {
       const absDomain = path.join(this.rootDir, dirName);
       const manifestPath = path.join(absDomain, "manifest.json");
+      if(fs.lstatSync(absDomain).isSymbolicLink() || fs.lstatSync(manifestPath).isSymbolicLink()) return;
       const manifest = tryReadJson(manifestPath);
 
       if (!manifest || typeof manifest !== "object") {
@@ -478,6 +485,7 @@ class KnowledgeRegistry {
       }
 
       const domain = normalizeDomain(manifest.domain || dirName) || normalizeDomain(dirName) || dirName;
+      if(domain === "technical" || normalizeDomain(dirName) === "technical") return; // only pinned inventory may supply technical evidence
       const loadOrder = Array.isArray(manifest.defaultLoadOrder) ? manifest.defaultLoadOrder : [];
 
       const docs = [];
@@ -501,8 +509,19 @@ class KnowledgeRegistry {
       let docIdSeq = 0;
 
       for (const filename of ordered) {
-        const abs = path.join(absDomain, filename);
-        const doc = tryReadJson(abs);
+        // Preserve legitimate nested packs, but never follow manifest paths
+        // outside this domain or through symlinked files/directories.
+        if(typeof filename!=="string" || !/\.json$/i.test(filename) || path.isAbsolute(filename) || path.win32.isAbsolute(filename) || /[\x00:]/.test(filename)) continue;
+        const parts=filename.replace(/\\/g,"/").split("/");
+        if(parts.some(x=>!x || x==="." || x==="..") || parts.join("/")==="manifest.json") continue;
+        const abs=path.join(absDomain,...parts);
+        try{
+          let cursor=absDomain;
+          for(const part of parts){cursor=path.join(cursor,part);if(fs.lstatSync(cursor).isSymbolicLink())throw Error("symlink_rejected");}
+          const relative=path.relative(fs.realpathSync(absDomain),fs.realpathSync(abs));
+          if(!relative || relative===".." || relative.startsWith(".."+path.sep) || path.isAbsolute(relative))continue;
+        }catch(_){continue;}
+        const doc=tryReadJson(abs);
         if (!doc) {
           this.loadErrors.push({ domain, where: filename, error: "bad_json" });
           continue;
@@ -570,6 +589,7 @@ class KnowledgeRegistry {
       rootDir: this.rootDir,
       loadedAt: this.loadedAt,
       domains: {},
+      technicalKnowledge: (()=>{const t=technicalInventory.load();return {ready:t.ok,docs:t.records.length,version:t.manifest?.domainVersion||null,error:t.error||null}})(),
       totals: Object.assign({}, this.stats),
       errors: this.loadErrors.slice(0, 50),
     };
@@ -593,6 +613,8 @@ class KnowledgeRegistry {
     const qText = safeStr(opts.text).trim();
     const lane = normalizeLane(opts.lane);
     const domain = normalizeDomain(opts.domain); // if empty => all
+    if (domain === "technical" || (!safeStr(opts.domain).trim() && lane === "technical")) return this._technicalQuery(opts);
+    if(safeStr(opts.domain).trim() && !domain) return {ok:false,domain:"",knowledgeFacts:[],knowledgeHints:[],sources:[],meta:{error:"invalid_domain"}};
 
     const limit = clampInt(opts.limit, 1, 25, 8);
     const charMax = clampInt(opts.charMax, 400, 12000, 1800);
@@ -731,11 +753,19 @@ class KnowledgeRegistry {
     };
   }
 
+  _technicalQuery(opts) {
+    const t=technicalInventory.load();const q=safeStr(opts.text);const found=t.ok?t.records.filter(r=>technicalInventory.match(q,r)).slice(0,clampInt(opts.limit,1,25,8)):[];
+    const facts=[];const sources=[];let remaining=clampInt(opts.charMax,400,12000,1800);
+    for(const r of found){const fact=r.content;if(facts.length>=clampInt(opts.factsMax,1,30,10)||fact.length>remaining)break;facts.push(fact);remaining-=fact.length;sources.push({domain:"technical",title:r.title,file:"knowledge.json",provenance:r.provenance,applicability:r.applicability});}
+    return {ok:t.ok,domain:"technical",lane:"technical",knowledgeFacts:facts,knowledgeHints:[],sources,meta:{failClosed:!t.ok,error:t.error||null,executionAuthorized:false}};
+  }
   // Hints-only (useful when no query text)
   getHints(opts) {
     opts = opts && typeof opts === "object" ? opts : {};
     const lane = normalizeLane(opts.lane);
     const domain = normalizeDomain(opts.domain);
+    if(domain === "technical" || (!safeStr(opts.domain).trim() && lane === "technical")) return this._technicalQuery(opts);
+    if(safeStr(opts.domain).trim() && !domain) return {ok:false,knowledgeFacts:[],knowledgeHints:[],sources:[],meta:{error:"invalid_domain"}};
     const hintsMax = clampInt(opts.hintsMax, 1, 30, 8);
 
     const domainKeys = domain ? [domain] : Object.keys(this.domains);
