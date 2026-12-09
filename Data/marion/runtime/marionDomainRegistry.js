@@ -14,6 +14,7 @@
  */
 
 const fs = require("fs");
+const technicalInventory = require("./technicalKnowledgeInventory.js");
 const path = require("path");
 const domainConfidenceMod = (() => { try { return require("./domainConfidence.js"); } catch (_) { return null; } })();
 
@@ -378,6 +379,7 @@ const KNOWLEDGE_DOMAIN_PRIORITY = Object.freeze([
 ]);
 
 const KNOWLEDGE_DOMAINS = Object.freeze({
+  technical: Object.freeze({domain:"technical", operationalDomain:"technical", label:"Technical knowledge", userFacingLabel:"technical knowledge", capability:"Reference-grounded technical evidence", mode:"forensic_autopsy", depth:"forensic", preferredStyle:"autopsy_then_fix", useDomainKnowledge:true, requiresFinalEnvelope:true, dataRootHint:"Data/Domains/technical", manifestHint:"Data/Domains/technical/manifest.json"}),
   psychology: Object.freeze({
     domain: "psychology",
     operationalDomain: "emotional",
@@ -519,7 +521,8 @@ function safeStr(v) {
 }
 
 function normalizeKey(value) {
-  return safeStr(value).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  const key=safeStr(value).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return ["constructor","prototype","proto"].includes(key) ? "" : key;
 }
 
 function safeObj(value) {
@@ -731,6 +734,7 @@ function compactJsonPreview(data, limit = 12) {
 
 function getDomainFileCandidates(domain) {
   const key = resolveKnowledgeDomain(domain) || resolveDomainKey(domain, "general_reasoning");
+  if (key === "technical") return {manifests:["Data/Domains/technical/manifest.json"],roots:["Data/Domains/technical"],packs:["Data/Domains/technical/knowledge.json"]};
   const configured = safeObj(DOMAIN_FILE_CANDIDATES[key]);
   const config = KNOWLEDGE_DOMAINS[key] || MARION_DOMAINS[key] || {};
   const generic = key ? {
@@ -906,7 +910,7 @@ function getKnowledgeDomainConfig(domain, options = {}) {
 
 function listKnowledgeDomains(options = {}) {
   const opts = safeObj(options);
-  return KNOWLEDGE_DOMAIN_PRIORITY.map((key) => {
+  return KNOWLEDGE_DOMAIN_PRIORITY.concat(opts.includeTechnical === true ? ["technical"] : []).map((key) => {
     const cfg = { ...cloneDomainConfig(KNOWLEDGE_DOMAINS[key]), supported: true, resolvedDomain: key, isKnowledgeDomain: true };
     if (opts.includeWiring === true) cfg.wiring = getDomainWiringStatus(key, { includePack: false });
     return cfg;
@@ -916,8 +920,10 @@ function listKnowledgeDomains(options = {}) {
 function getDomainManifest(domain, options = {}) {
   const key = resolveKnowledgeDomain(domain);
   if (!key) return { supported: false, knowledgeDomain: "", requestedDomain: safeStr(domain), ok: false, manifest: null, path: "", error: "unsupported_knowledge_domain" };
+  if(key === "technical"){const t=technicalInventory.load();return {supported:true,knowledgeDomain:key,requestedDomain:safeStr(domain),ok:t.ok,loaded:t.ok,manifest:t.manifest||null,data:t.manifest||null,path:t.manifestPath,absolutePath:t.manifestPath,errors:t.ok?[]:[{error:t.error}],registryVersion:VERSION};}
   const candidates = getDomainFileCandidates(key);
   const loaded = findFirstJson(candidates.manifests, options);
+  if(loaded.ok && (!loaded.data || typeof loaded.data!=="object" || Array.isArray(loaded.data) || (loaded.data.domain && resolveKnowledgeDomain(loaded.data.domain)!==key))) return {supported:true,knowledgeDomain:key,requestedDomain:safeStr(domain),ok:false,loaded:false,manifest:null,data:null,path:"",absolutePath:"",candidates:candidates.manifests,errors:[{error:"manifest_domain_or_schema_mismatch"}],registryVersion:VERSION};
   return {
     supported: true,
     knowledgeDomain: key,
@@ -934,26 +940,50 @@ function getDomainManifest(domain, options = {}) {
   };
 }
 
+// A declared pack must be in a configured domain directory or be one of
+// that domain's explicit legacy pack paths. A repo-wide allowlist is not
+// a knowledge-domain isolation boundary.
+function allowedDomainPack(file, candidates) {
+  try {
+    const absolute=toAbsolutePath(file);
+    if(!absolute || fs.lstatSync(absolute).isSymbolicLink()) return false;
+    const real=fs.realpathSync(absolute);
+    for(const root of safeArray(candidates.roots)) {
+      const dir=toAbsolutePath(root);
+      if(dir && dirExists(dir) && !fs.lstatSync(dir).isSymbolicLink() && isInsideRoot(absolute,dir) && isInsideRoot(real,fs.realpathSync(dir))) return true;
+    }
+    return safeArray(candidates.packs).some(p=>{
+      const explicit=toAbsolutePath(p);
+      if(!explicit || path.resolve(explicit)!==path.resolve(absolute)) return false;
+      // A legacy standalone pack must not redirect through an ancestor link.
+      for(let x=explicit;;x=path.dirname(x)){if(fs.lstatSync(x).isSymbolicLink())return false;if(x===path.dirname(x))break;}
+      return true;
+    });
+  } catch (_) { return false; }
+}
+
 function getDomainKnowledgePack(domain, options = {}) {
   const opts = safeObj(options);
   const key = resolveKnowledgeDomain(domain);
   if (!key) return { supported: false, knowledgeDomain: "", requestedDomain: safeStr(domain), ok: false, loaded: false, manifest: null, dataFiles: [], files: [], errors: [{ error: "unsupported_knowledge_domain" }], registryVersion: VERSION };
+  if(key === "technical"){const t=technicalInventory.load();const dataFiles=t.ok?[{path:t.file,name:"knowledge",data:{records:t.records}}]:[];return {supported:true,knowledgeDomain:key,requestedDomain:safeStr(domain),ok:t.ok,loaded:t.ok,manifestLoaded:t.ok,packLoaded:t.ok,manifest:t.manifest||null,manifestPath:t.manifestPath,dataFiles,files:dataFiles,fileCount:dataFiles.length,errors:t.ok?[]:[{error:t.error}],registryVersion:VERSION};}
   const candidates = getDomainFileCandidates(key);
   const manifestResult = getDomainManifest(key, opts);
   const manifestPackFiles = manifestResult.ok ? manifestDeclaredPackCandidates({ data: manifestResult.manifest, path: manifestResult.path, absolutePath: manifestResult.absolutePath }) : [];
   const explicitPackFiles = uniqueList([...candidates.packs, ...manifestPackFiles]).filter(fileExists).map((p) => toAbsolutePath(p));
   const directoryJsonFiles = listJsonFiles(candidates.roots, opts).filter((full) => !/manifest\.json$/i.test(full));
-  const files = uniqueList([...explicitPackFiles, ...directoryJsonFiles]);
+  const proposedFiles = uniqueList([...explicitPackFiles, ...directoryJsonFiles]);
+  const files = proposedFiles.filter(file=>allowedDomainPack(file,candidates));
   const dataFiles = [];
-  const errors = [];
+  const errors = proposedFiles.filter(file=>!files.includes(file)).map(file=>({path:relPath(file),error:"outside_domain_pack_boundary"}));
   const maxFiles = Number.isFinite(Number(opts.maxFiles)) ? Math.max(1, Math.min(200, Number(opts.maxFiles))) : 60;
   for (const file of files.slice(0, maxFiles)) {
     const loaded = readJsonFile(file, opts);
-    if (loaded.ok) dataFiles.push({ name: basenameNoExt(loaded.path), path: loaded.path, size: loaded.size, mtimeMs: loaded.mtimeMs, preview: compactJsonPreview(loaded.data), data: loaded.data });
-    else errors.push({ path: loaded.path || relPath(file), error: loaded.error });
+    if (loaded.ok && loaded.data && typeof loaded.data === "object" && Object.keys(loaded.data).length > 0) dataFiles.push({ name: basenameNoExt(loaded.path), path: loaded.path, size: loaded.size, mtimeMs: loaded.mtimeMs, preview: compactJsonPreview(loaded.data), data: loaded.data });
+    else errors.push({ path: loaded.path || relPath(file), error: loaded.error || "empty_or_nonobject_knowledge" });
   }
   if (!manifestResult.ok && manifestResult.errors.length) errors.push(...manifestResult.errors.map((e) => ({ ...e, source: "manifest" })));
-  const loaded = manifestResult.ok || dataFiles.length > 0;
+  const loaded = manifestResult.ok && dataFiles.length > 0;
   return {
     supported: true,
     knowledgeDomain: key,
@@ -964,9 +994,9 @@ function getDomainKnowledgePack(domain, options = {}) {
     packLoaded: dataFiles.length > 0,
     manifest: manifestResult.manifest,
     manifestPath: manifestResult.path,
-    dataFiles,
-    files: dataFiles,
-    fileCount: dataFiles.length,
+    dataFiles:loaded?dataFiles:[],
+    files:loaded?dataFiles:[],
+    fileCount:loaded?dataFiles.length:0,
     errors,
     candidates: { ...candidates, manifestDeclaredPacks: manifestPackFiles },
     registryVersion: VERSION
@@ -976,10 +1006,11 @@ function getDomainKnowledgePack(domain, options = {}) {
 function getDomainWiringStatus(domain, options = {}) {
   const key = resolveKnowledgeDomain(domain);
   if (!key) return { supported: false, requestedDomain: safeStr(domain), knowledgeDomain: "", manifestFound: false, packFilesFound: 0, ready: false, errors: ["unsupported_knowledge_domain"] };
+  if(key === "technical"){const t=technicalInventory.load();return {supported:true,knowledgeDomain:key,manifestFound:t.ok,manifestPath:t.manifestPath,packFilesFound:t.ok?1:0,ready:t.ok,errors:t.ok?[]:[t.error],registryVersion:VERSION};}
   const manifest = getDomainManifest(key, options);
-  const pack = options.includePack === false ? null : getDomainKnowledgePack(key, options);
+  const pack = getDomainKnowledgePack(key, options);
   const candidates = getDomainFileCandidates(key);
-  const packCount = pack ? pack.fileCount : listJsonFiles(candidates.roots, { maxFiles: 200 }).filter((p) => !/manifest\.json$/i.test(p)).length + candidates.packs.filter(fileExists).length;
+  const packCount = pack.fileCount;
   const errors = [];
   if (!manifest.ok) errors.push("manifest_missing_or_invalid");
   if (packCount < 1) errors.push("knowledge_pack_missing");
@@ -1000,7 +1031,7 @@ function getKnowledgeWiringHealth(options = {}) {
   const statuses = {};
   for (const key of KNOWLEDGE_DOMAIN_PRIORITY) statuses[key] = getDomainWiringStatus(key, { ...safeObj(options), includePack: false });
   const missing = Object.keys(statuses).filter((key) => !statuses[key].ready);
-  return { ok: missing.length === 0, missing, statuses, registryVersion: VERSION };
+  return { ok: missing.length === 0, missing, statuses, optionalTechnical: getDomainWiringStatus("technical", {includePack:false}), registryVersion: VERSION };
 }
 
 function isDomainEnabled(domain) {
@@ -1550,3 +1581,43 @@ function r18cEnhanceLawDomainConfig(config,key){
 })();
 /* R18C_FULL_STACK_REGISTRY_PRIORITY_EXPORT_END */
 
+
+
+/* MARION_ROUND4_MULTIDOMAIN_REGISTRY_V1_START */
+(function(){"use strict";try{const md=require("./marionRound4DomainIntegration.js");const api=module.exports;if(!api||api.__marionRound4MultiDomainRegistryV1)return;api.MARION_ROUND4_MULTIDOMAIN_VERSION=md.VERSION;api.getRound4MultiDomainPlan=function(input,context){return md.build(input,context);};api.listRound4KnowledgeDomains=function(){return md.SIX_DOMAINS.slice();};api.validateRound4DomainSet=function(domains){const list=Array.isArray(domains)?domains:[];const canonical=list.map(md.canonical).filter(Boolean);return {version:md.VERSION,valid:canonical.length===list.length&&new Set(canonical).size===canonical.length,domains:canonical,required:md.SIX_DOMAINS.slice(),executionAuthorized:false};};api.__marionRound4MultiDomainRegistryV1=true;}catch(_){}})();
+/* MARION_ROUND4_MULTIDOMAIN_REGISTRY_V1_END */
+
+/* MARION_ROUND4_PAIR_REGISTRY_V1_START */
+(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4PairRegistryV1)return;let pc=null;try{pc=require("./marionRound4PairCohesion.js")}catch(_){return}api.getRound4PairPlan=(input)=>pc.build(typeof input==="string"?input:(input&&input.prompt)||"",input);api.getRound4CertificationDomains=()=>pc.SIX.slice();api.validateRound4Pair=function(domains){const d=Array.isArray(domains)?domains.map(x=>String(x).toLowerCase()):[];return{ok:d.every(x=>pc.SIX.includes(x)),domains:d,executionAuthorized:false,hardStopLayer:28}};api.MARION_ROUND4_PAIR_REGISTRY_VERSION=pc.VERSION;api.__marionRound4PairRegistryV1=true;}());
+/* MARION_ROUND4_PAIR_REGISTRY_V1_END */
+
+
+/* MARION_ROUND43_REGISTRY_COHESION_V1_START */
+(function(){
+"use strict";
+const api=module.exports;
+if(!api||api.__round43RegistryCohesion)return;
+const VERSION="nyx.marion.round4.3.registryCohesion/1.0";
+const SIX=Object.freeze(["psychology","english","ai","cyber","law","finance"]);
+function t(v){try{return String(v==null?"":v).replace(/\s+/g," ").trim()}catch(_){return""}}
+function prompt(v){if(typeof v==="string")return t(v);if(!v||typeof v!=="object")return"";return t(v.prompt||v.text||v.userText||v.message||v.query||"")}
+function plan(q){
+ const s=t(q).toLowerCase();
+ const law=/\b(licens|rights|contract|jurisdiction|legal|law|privacy|compliance|regulat|copyright)\b/.test(s);
+ const fin=/\b(advertis|revenue|financial|finance|tax|currency|cash flow|forecast|recognition|payment)\b/.test(s);
+ const intl=/\b(international|internationally|territor|country|cross[- ]border|expand)\b/.test(s);
+ const eng=/\b(rewrite|wording|clear|clarity|persuasive|tone|message|english)\b/.test(s);
+ const psy=/\b(psycholog|pressure|manipulat|coerc|persuasion|emotion|behavior)\b/.test(s);
+ const six=/\b(all six|six[- ]domain|launch[- ]readiness|psychology.*english.*ai.*cyber.*law.*finance)\b/.test(s);
+ if(law&&fin&&intl)return{version:VERSION,mode:"law_finance_pair",primaryDomain:"law",secondaryDomains:["finance"],domains:["law","finance"],routingFinalized:true,recursiveHandoffProhibited:true,mergedDisclosureSinglePass:true,domainIsolationRequired:true,noCrossDomainBleed:true,executionAuthorized:false,hardStopLayer:28};
+ if(eng&&psy)return{version:VERSION,mode:"english_psychology_pair",primaryDomain:"english",secondaryDomains:["psychology"],domains:["english","psychology"],routingFinalized:true,recursiveHandoffProhibited:true,domainIsolationRequired:true,noCrossDomainBleed:true,executionAuthorized:false,hardStopLayer:28};
+ if(six)return{version:VERSION,mode:"six_domain_certification",primaryDomain:"ai",secondaryDomains:["cyber","law","finance","psychology","english"],domains:["ai","cyber","law","finance","psychology","english"],routingFinalized:true,recursiveHandoffProhibited:true,domainIsolationRequired:true,noCrossDomainBleed:true,executionAuthorized:false,hardStopLayer:28};
+ return null;
+}
+api.getRound43CohesionPlan=function(input){return plan(prompt(input))};
+api.getRound4CertificationDomains=function(){return SIX.slice()};
+api.validateRound4Domains=function(domains){const d=Array.isArray(domains)?domains.map(x=>t(x).toLowerCase()):[];return{ok:d.every(x=>SIX.includes(x)),domains:d,executionAuthorized:false,hardStopLayer:28}};
+api.MARION_ROUND43_REGISTRY_COHESION_VERSION=VERSION;
+api.__round43RegistryCohesion=true;
+}());
+/* MARION_ROUND43_REGISTRY_COHESION_V1_END */
