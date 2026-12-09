@@ -1,0 +1,162 @@
+{
+  "records": [
+    {
+      "id": "tech-001",
+      "domain": "technical",
+      "title": "Write-ahead logging",
+      "keywords": [
+        "write ahead logging",
+        "wal"
+      ],
+      "content": "Log records describing changes must reach durable storage before the affected data pages. Recovery can replay logged changes after a crash; durability depends on flush and storage guarantees.",
+      "provenance": {
+        "url": "https://www.postgresql.org/docs/19/wal-intro.html",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "PostgreSQL 19, Write-Ahead Logging"
+      },
+      "applicability": "Database durability; verify engine-specific flush configuration."
+    },
+    {
+      "id": "tech-002",
+      "domain": "technical",
+      "title": "Bloom filters",
+      "keywords": [
+        "bloom filter",
+        "bloom filters"
+      ],
+      "content": "A probabilistic membership structure may report false positives but ordinarily not false negatives when insertions and queries use the same intact filter; ordinary Bloom filters cannot safely delete entries.",
+      "provenance": {
+        "url": "https://doi.org/10.1145/362686.362692",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "Burton H. Bloom (1970), Space/time trade-offs in hash coding with allowable errors. Bibliographic DOI confirmed; original full text not reviewed."
+      },
+      "applicability": "Standard insertion-only Bloom filters, not counting variants."
+    },
+    {
+      "id": "tech-003",
+      "domain": "technical",
+      "title": "Vector clocks",
+      "keywords": [
+        "vector clock",
+        "vector clocks"
+      ],
+      "content": "Per-participant counters encode a partial causal order. Componentwise comparison can distinguish causally ordered events from concurrent events; it does not impose a total order.",
+      "provenance": {
+        "url": "https://vs.inf.ethz.ch/publ/papers/VirtTimeGlobStates.pdf",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "Friedemann Mattern, Virtual Time and Global States of Distributed Systems",
+        "bibliography": "https://vs.inf.ethz.ch/publ/bibtex.html?file=papers%2FVirtTimeGlobStates"
+      },
+      "applicability": "Fixed or appropriately managed participant identities."
+    },
+    {
+      "id": "tech-004",
+      "domain": "technical",
+      "title": "HTTP idempotency",
+      "keywords": [
+        "idempotency key",
+        "idempotency keys",
+        "idempotent"
+      ],
+      "content": "An idempotent operation has the same intended effect when repeated. A service implementing request keys should bind them to relevant request parameters and retain outcomes according to its documented retry and retention contract.",
+      "provenance": {
+        "url": "https://www.rfc-editor.org/rfc/rfc9110.html#name-idempotent-methods",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "RFC 9110 section 9.2.2 (method semantics); IETF draft-ietf-httpapi-idempotency-key-header-09 (work in progress)",
+        "additionalReference": "https://www.ietf.org/archive/id/draft-ietf-httpapi-idempotency-key-header-09.html"
+      },
+      "applicability": "HTTP method semantics do not automatically guarantee payment deduplication."
+    },
+    {
+      "id": "tech-005",
+      "domain": "technical",
+      "title": "DNS negative caching",
+      "keywords": [
+        "negative caching",
+        "nxdomain"
+      ],
+      "content": "Resolvers may cache negative DNS answers under defined TTL rules; NXDOMAIN and absence of a requested record type are distinct.",
+      "provenance": {
+        "url": "https://www.rfc-editor.org/rfc/rfc2308",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "RFC 2308, Negative Caching of DNS Queries; consult subsequent RFC updates and resolver documentation."
+      },
+      "applicability": "DNS negative responses; resolver behavior and TTL matter."
+    },
+    {
+      "id": "tech-006",
+      "domain": "technical",
+      "title": "Transaction isolation",
+      "keywords": [
+        "transaction isolation",
+        "serializable",
+        "snapshot isolation"
+      ],
+      "content": "Isolation levels govern which concurrent transaction effects are observable. Serializable execution must be equivalent to some serial order; applications may need to retry serialization failures.",
+      "provenance": {
+        "url": "https://www.postgresql.org/docs/19/transaction-iso.html",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "PostgreSQL 19, Transaction Isolation"
+      },
+      "applicability": "Database-specific isolation semantics."
+    },
+    {
+      "id": "tech-007",
+      "domain": "technical",
+      "title": "TCP congestion control",
+      "keywords": [
+        "tcp congestion",
+        "congestion window"
+      ],
+      "content": "TCP congestion control adjusts sending rate using congestion signals and a congestion window; receive-window flow control is a separate constraint.",
+      "provenance": {
+        "url": "https://www.rfc-editor.org/rfc/rfc5681",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "RFC 5681, TCP Congestion Control; consult updates and implementation-specific algorithms."
+      },
+      "applicability": "Classic TCP congestion control; implementations vary."
+    },
+    {
+      "id": "tech-008",
+      "domain": "technical",
+      "title": "Merkle trees",
+      "keywords": [
+        "merkle tree",
+        "merkle trees"
+      ],
+      "content": "A hash tree commits to leaf data through recursively hashed internal nodes. Inclusion proofs can verify membership relative to a trusted root; a root alone does not prove correctness of source data.",
+      "provenance": {
+        "url": "https://www.rfc-editor.org/rfc/rfc9162.html",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "RFC 9162, Certificate Transparency Version 2.0 (experimental); hash tree and inclusion proof construction."
+      },
+      "applicability": "Certificate Transparency tree construction is a specific example."
+    },
+    {
+      "id": "tech-009",
+      "domain": "technical",
+      "title": "HTTP caching",
+      "keywords": [
+        "cache control",
+        "cache-control",
+        "cache freshness"
+      ],
+      "content": "HTTP caches distinguish freshness from validation; freshness permits reuse under applicable rules, while validators can support conditional requests.",
+      "provenance": {
+        "url": "https://www.rfc-editor.org/rfc/rfc9111.html",
+        "inventoryVersion": "1.0.0",
+        "status": "reference-linked draft; operator approval pending",
+        "reference": "RFC 9111, HTTP Caching"
+      },
+      "applicability": "HTTP caches, not arbitrary application cache implementations."
+    }
+  ]
+}
