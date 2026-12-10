@@ -754,7 +754,7 @@ class KnowledgeRegistry {
   }
 
   _technicalQuery(opts) {
-    const t=technicalInventory.load();const q=safeStr(opts.text);const found=t.ok?t.records.filter(r=>technicalInventory.match(q,r)).slice(0,clampInt(opts.limit,1,25,8)):[];
+    const t=technicalInventory.load();const q=safeStr(opts.text);const found=t.ok?technicalInventory.select(q,t.records).slice(0,clampInt(opts.limit,1,25,8)):[];
     const facts=[];const sources=[];let remaining=clampInt(opts.charMax,400,12000,1800);
     for(const r of found){const fact=r.content;if(facts.length>=clampInt(opts.factsMax,1,30,10)||fact.length>remaining)break;facts.push(fact);remaining-=fact.length;sources.push({domain:"technical",title:r.title,file:"knowledge.json",provenance:r.provenance,applicability:r.applicability});}
     return {ok:t.ok,domain:"technical",lane:"technical",knowledgeFacts:facts,knowledgeHints:[],sources,meta:{failClosed:!t.ok,error:t.error||null,executionAuthorized:false}};
