@@ -836,7 +836,15 @@ async function retrieveDomain(input = {}, text, options = {}) {
   if(typeof input === "string") input = {..._safeObj(options), ..._safeObj(text), domain:input, query:typeof text === "string" ? text : _trim(_safeObj(text).query || _safeObj(text).text || _safeObj(text).prompt || _safeObj(text).userText)};
   input = _safeObj(input);
   const query = _trim(input.query || input.text || input.userQuery);
-  const domain = _canonicalDomain(input.domain || input.requestedDomain || input.knowledgeDomain || "general") || "general";
+  // Explicit non-string identifiers must not collapse to a default domain.
+  if (["domain", "requestedDomain", "knowledgeDomain"].some(k => input[k] != null && typeof input[k] !== "string")) return [];
+  const rawDomain = input.domain || input.requestedDomain || input.knowledgeDomain || "general";
+  // Reject path-like identifiers before canonicalization can erase their separators.
+  if (typeof rawDomain !== "string" || /[\\/\x00-\x1f\x7f:]/.test(rawDomain) || rawDomain.includes("..")) return [];
+  // Permit the documented alias separators, not punctuation erased by normalization.
+  const domainLabel = rawDomain.trim();
+  if (domainLabel.length > 128 || !/^[a-z0-9]+(?:[ _-]+[a-z0-9]+)*$/i.test(domainLabel) || /^(?:constructor|prototype)$/i.test(domainLabel)) return [];
+  const domain = _canonicalDomain(rawDomain) || "general";
   const maxMatches = Math.max(1, Math.min(25, Number(input.maxMatches) || 5));
 
   if (!query) return [];
@@ -864,8 +872,8 @@ async function retrieveDomain(input = {}, text, options = {}) {
   const records = _safeArray(loaded.records);
   if (!records.length) return [];
 
-  return records
-    .filter(record => domain !== "technical" || technicalInventory.match(query,record))
+  const eligible = domain === "technical" ? technicalInventory.select(query, records) : records;
+  return eligible
     .map((record) => ({ record: _safeObj(record), scoreBundle: _scoreRecord(query, _safeObj(record), domain, input) }))
     .filter((item) => item.scoreBundle.score > 0)
     .sort((a, b) => (b.scoreBundle.score - a.scoreBundle.score) || (Number(_safeObj(b.record).confidence || 0) - Number(_safeObj(a.record).confidence || 0)))
