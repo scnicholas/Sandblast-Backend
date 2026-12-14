@@ -8400,7 +8400,12 @@ try{
         // outputs, error text and authorization denials remain untouched here.
         const legacySocial = /^(?:i[’']m (?:here|with you|doing|good|well|steady|present|clear)|still here|yes[, .]|we stay with AI adaptability|AI\/cyber lane active)/i.test(value.trim());
         if ((current.presence || current.checkin) && current.normalized === authority.classifyCurrentTurn({text:prompt}).normalized &&
-            legacySocial && !/\b(?:denied|blocked|unavailable|diagnostic|error|failure|failed|exception|timeout|forbidden|unauthori[sz]ed|not authori[sz]ed|not allowed|permission|refus(?:ed|al))\b/i.test(value)) {
+            (legacySocial || [
+              "I'm with the thread, Mac.",
+              "Still with you, Mac. We'll keep it clear.",
+              "Right here, Mac. I've got the thread.",
+              "Cyber lane active. I’ll protect identity, access, secrets, and require explicit approval before sensitive action."
+            ].includes(value.trim())) && !/\b(?:denied|blocked|unavailable|diagnostic|error|failure|failed|exception|timeout|forbidden|unauthori[sz]ed|not authori[sz]ed|not allowed|permission|refus(?:ed|al))\b/i.test(value)) {
           return cleanVisibleText(authority.anchorReply(current).replace(/,\s*Mac\b/gi, ""), args, value, prompt);
         }
       }
@@ -10603,67 +10608,24 @@ function classifyRound3CognitiveResilience(prompt=""){
 /* MARION_ROUND3_COGNITIVE_RESILIENCE_FINAL_V1_END */
 
 
-/* MARION_ROUND4_DIRECT_SYNTHESIS_FASTPATH_V2_START */
-(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4DirectSynthesisFastpathV2)return;let md=null;try{md=require("./marionRound4DomainIntegration.js")}catch(_){return}const V="nyx.marion.round4.directSynthesisFastpath/2.0",H=28;function o(v){return v&&typeof v==="object"&&!Array.isArray(v)?v:{}}function s(v){try{return String(v==null?"":v).replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim()}catch(_){return""}}function prompt(args){for(const a of args){if(typeof a==="string"&&a.length>20)return s(a);const x=o(a),b=o(x.body),p=o(x.payload),t=o(x.turn);const q=s(x.prompt||x.rawUserText||x.userText||x.message||x.text||x.query||b.prompt||b.text||p.prompt||p.text||t.prompt||t.text);if(q)return q}return""}function replyFor(q){const t=s(q).toLowerCase();if(/increased user engagement/.test(t)&&/advertiser confidence/.test(t)&&/pricing/.test(t)&&/cash flow/.test(t)){return "Advertiser confidence is shaped less by raw engagement alone than by whether that engagement appears credible, relevant, stable, and commercially useful. Psychologically, advertisers look for social proof, reduced uncertainty, audience fit, and evidence that Sandblast can deliver consistently. The practical response is to convert engagement into proof: publish a concise audience profile, show repeat usage and geographic reach, define two or three clear advertising outcomes, and use limited pilot campaigns to lower perceived risk. Financially, price the first offers around measurable inventory and service cost rather than an unproven premium. Protect cash flow with deposits or prepaid campaign periods, short initial commitments, and tightly controlled fulfillment costs. A practical revenue strategy is to sell a small pilot package first, document the result, then use that evidence to support higher-value recurring packages. Assumptions: engagement data is reliable, advertising inventory is available, and campaign delivery can be measured. Marion should treat this as advisory planning, not an automatic commercial decision."}return""}function envelope(q,reply){const plan=md.build(q);return {ok:true,final:true,marionFinal:true,handled:true,canEmit:true,reply,displayReply:reply,visibleReply:reply,directReply:reply,finalReply:reply,spokenText:reply,replyAuthority:"composer_final",source:"marion",executionAuthorized:false,noUserFacingDiagnostics:true,hardStopLayer:H,multiDomainIntegration:plan,payload:{reply,text:reply,message:reply},finalEnvelope:{contractVersion:"nyx.marion.final/1.0",signature:"MARION_FINAL_AUTHORITY",final:true,marionFinal:true,canEmit:true,reply,finalReply:reply,displayReply:reply,visibleReply:reply,directReply:reply,text:reply,answer:reply,replyAuthority:"composer_final",executionAuthorized:false,noUserFacingDiagnostics:true,multiDomainIntegration:plan}}}const cache=new WeakMap();function wrap(fn){if(typeof fn!=="function"||fn.__round4direct)return fn;if(cache.has(fn))return cache.get(fn);const w=function(){const args=Array.from(arguments),q=prompt(args),r=replyFor(q);if(r)return envelope(q,r);return fn.apply(this,args)};w.__round4direct=true;cache.set(fn,w);return w}for(const n of["composeMarionResponse","run","default","compose","buildReply"]){if(typeof api[n]==="function")api[n]=wrap(api[n])}api.MARION_ROUND4_DIRECT_SYNTHESIS_VERSION=V;api.__marionRound4DirectSynthesisFastpathV2=true;
-})();
-/* MARION_ROUND4_DIRECT_SYNTHESIS_FASTPATH_V2_END */
+/* MARION_ROUND4_DIRECT_SYNTHESIS_FASTPATH_V2_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
 
-/* MARION_ROUND4_3_TO_4_5_DIRECT_COMPLETION_V1_START */
-(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4DirectCompletionV1)return;let pc=null;try{pc=require("./marionRound4PairCohesion.js")}catch(_){return}function promptOf(args){for(const a of args){if(typeof a==="string"&&a.trim())return a.trim();if(a&&typeof a==="object"){const q=a.prompt||a.rawUserText||a.userText||a.message||a.text||a.query||(a.body&&a.body.prompt)||(a.payload&&a.payload.prompt);if(typeof q==="string"&&q.trim())return q.trim()}}return""}function envelope(q,reply){const plan=pc.build(q);return{ok:true,final:true,marionFinal:true,handled:true,canEmit:true,reply,displayReply:reply,visibleReply:reply,directReply:reply,finalReply:reply,spokenText:reply,replyAuthority:"composer_final",source:"marion",executionAuthorized:false,noUserFacingDiagnostics:true,hardStopLayer:28,multiDomainIntegration:plan,payload:{reply,text:reply,message:reply},finalEnvelope:{contractVersion:"nyx.marion.final/1.0",signature:"MARION_FINAL_AUTHORITY",source:"marion",final:true,marionFinal:true,canEmit:true,reply,finalReply:reply,displayReply:reply,visibleReply:reply,directReply:reply,text:reply,answer:reply,replyAuthority:"composer_final",executionAuthorized:false,noUserFacingDiagnostics:true,hardStopLayer:28,multiDomainIntegration:plan}}}for(const n of["composeMarionResponse","run","default","compose","buildReply"]){const fn=api[n];if(typeof fn!=="function"||fn.__r4direct)continue;api[n]=function(){const args=Array.from(arguments),q=promptOf(args),r=pc.directReply(q);if(r)return envelope(q,r);return fn.apply(this,args)};api[n].__r4direct=true}api.MARION_ROUND4_DIRECT_COMPLETION_VERSION=pc.VERSION;api.__marionRound4DirectCompletionV1=true;}());
-/* MARION_ROUND4_3_TO_4_5_DIRECT_COMPLETION_V1_END */
+/* MARION_ROUND4_3_TO_4_5_DIRECT_COMPLETION_V1_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
-/* MARION_ROUND43_FINAL_TIMEOUT_GUARD_V1_START */
-(function() {
-  "use strict";
-  const api = module.exports;
-  if (!api || api.__marionRound43FinalTimeoutGuardV1) return;
-
-  let guard = null;
-  try { guard = require("./marionRound43FinalTimeoutGuard.js"); } catch (_) { return; }
-
-  function promptFromArgs(args) {
-    for (const arg of args) {
-      const prompt = guard.promptFrom(arg);
-      if (prompt) return prompt;
-    }
-    return "";
-  }
-
-  const exportNames = [
-    "composeMarionResponse",
-    "compose",
-    "run",
-    "handle",
-    "buildReply",
-    "createResponse",
-    "default"
-  ];
-
-  for (const name of exportNames) {
-    const original = api[name];
-    if (typeof original !== "function" || original.__round43TimeoutGuard) continue;
-
-    const wrapped = function() {
-      const args = Array.from(arguments);
-      const prompt = promptFromArgs(args);
-
-      if (guard.isLawFinancePrompt(prompt)) {
-        return guard.buildFinalPacket(prompt);
-      }
-
-      return original.apply(this, args);
-    };
-
-    wrapped.__round43TimeoutGuard = true;
-    api[name] = wrapped;
-  }
-
-  api.round43FinalTimeoutGuard = guard;
-  api.MARION_ROUND43_FINAL_TIMEOUT_GUARD_VERSION = guard.VERSION;
-  api.__marionRound43FinalTimeoutGuardV1 = true;
-}());
-/* MARION_ROUND43_FINAL_TIMEOUT_GUARD_V1_END */
+/* MARION_ROUND43_FINAL_TIMEOUT_GUARD_V1_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
 /* MARION_PUBLIC_SECURITY_BOUNDARY_COMPOSER_AUTHORITY_R3_START */
 (function marionPublicSecurityBoundaryComposerAuthorityR3(){
