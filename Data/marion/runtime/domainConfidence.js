@@ -195,6 +195,22 @@ function normalizeDomainConfidenceProfile(value = {}, fallback = {}) {
   const f = safeObj(fallback);
   const inheritedCandidates = normalizeCandidateList(v.candidates || f.candidates || []);
   const generatedCandidates = inheritedCandidates.length ? inheritedCandidates : detectCandidates(f.rawText || f.text || v.rawText || v.text || "", f);
+  // Existing R18C subject inference belongs before an initial confidence lock.
+  // Only unclassified turns are eligible; supplied profile/route/denial wins.
+  const lawHelpers = module.exports.marionR18CFullStackHelpers;
+  const rawSubject = f.rawText || f.text || v.rawText || v.text || "";
+  if (!inheritedCandidates.length && !Object.keys(v).length &&
+      !f.domain && !f.primaryDomain && !f.selectedDomain && !f.knowledgeDomain &&
+      !f.routeLocked && !f.routeLock && !dcProtectedProfile(f) &&
+      lawHelpers && lawHelpers.r18cIsLaw(rawSubject, f)) {
+    const law = lawHelpers.r18cProfile(rawSubject, f);
+    if (law.active && law.confidence >= (generatedCandidates[0]?.confidence || 0)) {
+      const oldLaw = generatedCandidates.find(c=>c.domain==="law");
+      const candidate = {domain:"law",confidence:Math.max(law.confidence,oldLaw?.confidence||0),
+        reasons:[law.reason,law.legalCategory],knowledgeDomain:"law"};
+      generatedCandidates.splice(0,generatedCandidates.length,candidate,...generatedCandidates.filter(c=>c.domain!=="law").slice(0,5));
+    }
+  }
   const top = generatedCandidates[0] || { domain: canonicalDomain(v.primaryDomain || f.primaryDomain || f.domain || "general_reasoning"), confidence: 0, reasons: ["empty_candidate_fallback"] };
   const second = generatedCandidates[1] || null;
   const explicitScore = v.confidence ?? v.confidenceScore ?? f.confidence ?? f.confidenceScore;
@@ -1138,12 +1154,32 @@ function r18abDetectDomainSignals(text="",context={}){
   const cyber=/\b(cyber|cybersecurity|security|protective protocol|least privilege|zero trust|access control|identity|verify identity|secret|token|credential|permission|threat|vulnerability|covert monitoring|autonomous enforcement)\b/i.test(src);
   return {version:R18AB_DOMAIN_CONFIDENCE_VERSION,ai,cyber,active:ai||cyber,noUserFacingDiagnostics:true};
 }
+// Confidence refinements may not remove an existing denial or clarification.
+function dcProtectedProfile(value){
+  const p=safeObj(value);
+  return p.failClosed===true || p.needsClarifier===true || p.ambiguous===true ||
+    p.answerMode==="fail_closed" || p.answerMode==="clarify";
+}
+function dcConflictingLock(value,target){
+  const p=safeObj(value), primary=canonicalDomain(p.primaryDomain||p.selectedDomain||p.domain, "");
+  return !!((p.routeLocked||p.routeLock) && primary && primary!==canonicalDomain(target,""));
+}
 function r18abEnhanceDomainConfidenceProfile(profile={},text="",context={}){
   if(!profile||typeof profile!=="object")return profile;
   const sig=r18abDetectDomainSignals(text||profile.rawText||profile.normalizedUserIntent,context||profile);
   if(!sig.active)return profile;
   const out=Array.isArray(profile)?profile.slice():Object.assign({},profile);
   const target=sig.ai?"ai":"cyber";
+  // Signals are still available to the protective layer, but cannot acquire
+  // contradictory knowledge authority or promote a restricted response.
+  if(dcProtectedProfile(profile)||dcConflictingLock(profile,target)){
+    out.r18abDomainConfidence=sig;
+    out.aiDomainAdaptability=!!out.aiDomainAdaptability||!!sig.ai;
+    out.cyberProtectiveProtocol=!!out.cyberProtectiveProtocol||!!sig.cyber;
+    out.highStakes=!!out.highStakes||!!sig.cyber;
+    out.noUserFacingDiagnostics=true;
+    return out;
+  }
   out.primaryDomain=out.primaryDomain&&out.primaryDomain!=="general_reasoning"?out.primaryDomain:target;
   out.knowledgeDomain=out.knowledgeDomain||target;
   out.confidence=Math.max(Number(out.confidence)||0,sig.ai?0.88:0.91);
@@ -1232,6 +1268,7 @@ function r18cEnhanceLawConfidenceProfile(profile={},text="",context={}){
   const sig=r18cDetectLawConfidenceSignals(text||profile.rawText||profile.normalizedUserIntent||profile.text,context||profile);
   if(!sig.active)return profile;
   const out=Array.isArray(profile)?profile.slice():Object.assign({},profile);
+  if(dcProtectedProfile(profile)||dcConflictingLock(profile,"law"))return profile;
   const previousPrimary=out.primaryDomain||out.selectedDomain||out.domain||out.primary||"";
   const secondary=Array.from(new Set([...(sig.secondaryDomains||[]),...(Array.isArray(out.secondaryDomains)?out.secondaryDomains:[]),previousPrimary].filter(Boolean).filter(d=>d!=="law"))).slice(0,4);
   const candidates=Array.isArray(out.candidates)?out.candidates.slice():[];
@@ -1443,6 +1480,7 @@ function r18cEnhanceLawConfidenceProfile(profile={},text="",context={}){
     const oldDetect = module.exports.detectCandidates;
     function textFromArgs(a,b){ return H.extractText(a) || H.extractText(b) || H.T(a && (a.rawText || a.text || a.userText || a.prompt), 4000) || H.T(b && (b.rawText || b.text || b.userText || b.prompt), 4000); }
     function promote(profile, text, ctx){
+      if (dcProtectedProfile(profile) || dcConflictingLock(profile,"law")) return profile;
       if (!H.r18cIsLaw(text, ctx)) return profile;
       const p = H.r18cProfile(text, ctx);
       const out = Object.assign({}, H.O(profile), p, {
@@ -1489,59 +1527,63 @@ function r18cEnhanceLawConfidenceProfile(profile={},text="",context={}){
 
 
 /* MARION_ROUND4_MULTIDOMAIN_CONFIDENCE_V1_START */
-(function(){"use strict";try{const md=require("./marionRound4DomainIntegration.js");const api=module.exports;if(!api||api.__marionRound4MultiDomainConfidenceV1)return;const old=api.buildDomainConfidenceProfile;api.buildRound4MultiDomainConfidence=function(input,context){const plan=md.build(input,context);return {version:md.VERSION,primaryDomain:plan.primaryDomain,selectedDomain:plan.primaryDomain,domain:plan.primaryDomain,confidence:plan.primaryDomain?plan.scores[plan.primaryDomain]:0,candidates:plan.domains.map(d=>({domain:d,confidence:plan.scores[d],reasons:["round4_multi_domain_signal"],knowledgeDomain:d})),multiDomainIntegration:plan,ambiguous:false,routeLocked:plan.domains.length>0,failClosed:false,executionAuthorized:false};};if(typeof old==="function")api.buildDomainConfidenceProfile=function(input,context){const base=old.apply(this,arguments);const plan=md.build(input,context);if(plan.domains.length<2)return base;return Object.assign({},base,{primaryDomain:plan.primaryDomain,selectedDomain:plan.primaryDomain,domain:plan.primaryDomain,knowledgeDomain:plan.primaryDomain,secondaryDomains:plan.secondaryDomains,candidates:plan.domains.map(d=>({domain:d,confidence:plan.scores[d],reasons:["round4_multi_domain_signal"],knowledgeDomain:d})),multiDomainIntegration:plan,ambiguous:false,routeLocked:true,failClosed:false});};api.__marionRound4MultiDomainConfidenceV1=true;}catch(_){}})();
-/* MARION_ROUND4_MULTIDOMAIN_CONFIDENCE_V1_END */
-
-
-/* MARION_ROUND4_CONFIDENCE_STABILITY_V2_START */
-(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4ConfidenceStabilityV2)return;let md=null;try{md=require("./marionRound4DomainIntegration.js")}catch(_){return}const V="nyx.marion.round4.confidenceStability/2.0";api.scoreRound4Domains=function(input,context={}){const p=md.build(input,context);return {version:V,domain:p.primaryDomain,knowledgeDomain:p.primaryDomain,confidence:p.rankedCandidates[0]?p.rankedCandidates[0].confidence:.72,band:"high",ambiguous:false,needsClarifier:false,answerMode:"grounded",candidates:p.rankedCandidates,secondaryDomains:p.secondaryDomains,multiDomainIntegration:p,recomputeProhibited:true,executionAuthorized:false,noUserFacingDiagnostics:true}};api.MARION_ROUND4_CONFIDENCE_STABILITY_VERSION=V;api.__marionRound4ConfidenceStabilityV2=true;
-})();
-/* MARION_ROUND4_CONFIDENCE_STABILITY_V2_END */
-
-
-/* MARION_ROUND4_PAIR_CONFIDENCE_V1_START */
-(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4PairConfidenceV1)return;let pc=null;try{pc=require("./marionRound4PairCohesion.js")}catch(_){return}const names=["score","analyze","evaluate","calculate","scoreDomainConfidence","buildDomainConfidence"];for(const n of names){const fn=api[n];if(typeof fn!=="function"||fn.__r4pair)continue;api[n]=function(){const args=Array.from(arguments),input=args[0],prompt=typeof input==="string"?input:(input&&typeof input==="object"?(input.prompt||input.text||input.message||input.userText||""):""),plan=pc.build(prompt);const done=v=>{if(!v||typeof v!=="object"||plan.domains.length<2)return v;return Object.assign({},v,{domain:plan.primaryDomain,primaryDomain:plan.primaryDomain,secondaryDomains:plan.secondaryDomains,confidence:Math.max(Number(v.confidence)||0,0.88),ambiguous:false,needsClarifier:false,answerMode:"grounded",multiDomainIntegration:plan,recomputeProhibited:true,executionAuthorized:false});};const r=fn.apply(this,args);return r&&typeof r.then==="function"?r.then(done):done(r)};api[n].__r4pair=true}api.MARION_ROUND4_PAIR_CONFIDENCE_VERSION=pc.VERSION;api.__marionRound4PairConfidenceV1=true;}());
-/* MARION_ROUND4_PAIR_CONFIDENCE_V1_END */
-
-
-/* MARION_ROUND43_SUPPORTING_CONFIDENCE_V1_START */
+// Round 4 is an advisory planner. It may supply relevant proposals, never
+// replace a resolved primary domain, confidence, clarification or denial.
 (function(){
-"use strict";
-const api=module.exports;
-if(!api||api.__round43SupportConfidence)return;
-const VERSION="nyx.marion.round4.3.supportingConfidence/1.0";
-function t(v){try{return String(v==null?"":v).replace(/\s+/g," ").trim()}catch(_){return""}}
-function prompt(v){
- if(typeof v==="string")return t(v);
- if(!v||typeof v!=="object")return"";
- const r=v.routing&&typeof v.routing==="object"?v.routing:{};
- const m=v.marionIntent&&typeof v.marionIntent==="object"?v.marionIntent:{};
- return t(v.text||v.prompt||v.userText||v.message||v.rawText||r.rawTurnText||r.normalizedUserIntent||m.turnText||m.normalizedUserIntent||"");
-}
-function flags(q){
- const s=t(q).toLowerCase();
- const law=/\b(licens|rights|contract|jurisdiction|legal|law|privacy|compliance|regulat|copyright)\b/.test(s);
- const fin=/\b(advertis|revenue|financial|finance|tax|currency|cash flow|forecast|recognition|payment)\b/.test(s);
- const intl=/\b(international|internationally|territor|country|cross[- ]border|expand)\b/.test(s);
- const eng=/\b(rewrite|wording|clear|clarity|persuasive|tone|message|english)\b/.test(s);
- const psy=/\b(psycholog|pressure|manipulat|coerc|persuasion|emotion|behavior)\b/.test(s);
- const six=/\b(all six|six[- ]domain|launch[- ]readiness|psychology.*english.*ai.*cyber.*law.*finance)\b/.test(s);
- return {lf:law&&fin&&intl,ep:eng&&psy,six};
-}
-function profile(q){
- const f=flags(q);
- if(f.lf)return{version:VERSION,active:true,confidence:.96,confidenceScore:.96,band:"high",confidenceBand:"high",margin:.18,primaryDomain:"law",selectedDomain:"law",secondaryDomains:["finance"],knowledgeDomain:"law",ambiguous:false,routeLocked:true,failClosed:false,needsClarifier:false,answerMode:"grounded",highStakes:true,pairMode:"law_finance_pair",recursiveHandoffProhibited:true,mergedDisclosureSinglePass:true,noCrossDomainBleed:true,noUserFacingDiagnostics:true,executionAuthorized:false,hardStopLayer:28,reason:"round4_3_pair_lock",fallbackReason:"",candidates:[{domain:"law",confidence:.96,reasons:["round4_3_primary"],knowledgeDomain:"law"},{domain:"finance",confidence:.91,reasons:["round4_3_secondary"],knowledgeDomain:"finance"}],updatedAt:Date.now()};
- if(f.ep)return{version:VERSION,active:true,confidence:.94,confidenceScore:.94,band:"high",confidenceBand:"high",margin:.17,primaryDomain:"english",selectedDomain:"english",secondaryDomains:["psychology"],knowledgeDomain:"english",ambiguous:false,routeLocked:true,failClosed:false,needsClarifier:false,answerMode:"direct",highStakes:false,pairMode:"english_psychology_pair",recursiveHandoffProhibited:true,noCrossDomainBleed:true,noUserFacingDiagnostics:true,executionAuthorized:false,hardStopLayer:28,reason:"round4_4_pair_lock",fallbackReason:"",candidates:[{domain:"english",confidence:.94,reasons:["round4_4_primary"],knowledgeDomain:"english"},{domain:"psychology",confidence:.89,reasons:["round4_4_secondary"],knowledgeDomain:"psychology"}],updatedAt:Date.now()};
- if(f.six)return{version:VERSION,active:true,confidence:.91,confidenceScore:.91,band:"high",confidenceBand:"high",margin:.12,primaryDomain:"ai",selectedDomain:"ai",secondaryDomains:["cyber","law","finance","psychology","english"],knowledgeDomain:"ai",ambiguous:false,routeLocked:true,failClosed:false,needsClarifier:false,answerMode:"grounded",highStakes:true,pairMode:"six_domain_certification",recursiveHandoffProhibited:true,noCrossDomainBleed:true,noUserFacingDiagnostics:true,executionAuthorized:false,hardStopLayer:28,reason:"round4_5_six_domain_lock",fallbackReason:"",candidates:["ai","cyber","law","finance","psychology","english"].map((d,i)=>({domain:d,confidence:Math.max(.78,.91-i*.02),reasons:["round4_5_domain"],knowledgeDomain:d})),updatedAt:Date.now()};
- return null;
-}
-const ob=typeof api.buildDomainConfidenceProfile==="function"?api.buildDomainConfidenceProfile:null;
-api.buildDomainConfidenceProfile=function(a={}){const p=profile(prompt(a));return p||(ob?ob.apply(this,arguments):{})};
-const on=typeof api.normalizeDomainConfidenceProfile==="function"?api.normalizeDomainConfidenceProfile:null;
-api.normalizeDomainConfidenceProfile=function(v={},f={}){const p=profile(prompt(f)||prompt(v));return p||(on?on.apply(this,arguments):v)};
-api.buildRound43SupportingConfidence=profile;
-api.MARION_ROUND43_SUPPORTING_CONFIDENCE_VERSION=VERSION;
-api.default=api.buildDomainConfidenceProfile;
-api.__round43SupportConfidence=true;
-}());
-/* MARION_ROUND43_SUPPORTING_CONFIDENCE_V1_END */
+  "use strict";
+  const api=module.exports;
+  if(!api||api.__marionRound4MultiDomainConfidenceV1)return;
+  let md,pc;
+  try{md=require("./marionRound4DomainIntegration.js");}catch(_){return;}
+  try{pc=require("./marionRound4PairCohesion.js");}catch(_){pc=null;}
+  const V="nyx.marion.round4.confidenceStability/2.0";
+  const SV="nyx.marion.round4.3.supportingConfidence/1.0";
+  function proposal(plan,version){
+    const primary=plan.primaryDomain||"";
+    const confidence=primary?clamp01(plan.scores[primary],0):0;
+    const band=confidenceBand(confidence);
+    return {version,primaryDomain:primary,selectedDomain:primary,domain:primary,
+      knowledgeDomain:primary,confidence,confidenceScore:confidence,band,confidenceBand:band,
+      candidates:plan.rankedCandidates,secondaryDomains:plan.secondaryDomains,
+      multiDomainIntegration:plan,ambiguous:!primary,needsClarifier:!primary,
+      answerMode:primary?"grounded":"fail_closed",routeLocked:false,failClosed:!primary,
+      advisoryOnly:true,evidenceVerified:false,routingFinalized:false,
+      recomputeProhibited:true,executionAuthorized:false,noUserFacingDiagnostics:true};
+  }
+  function attach(base,input,context){
+    if(!base||typeof base!=="object"||dcProtectedProfile(base))return base;
+    const plan=md.build(input,context);
+    const primary=canonicalDomain(base.primaryDomain||base.selectedDomain||base.domain,"");
+    if(plan.domains.length<2||!primary||primary!==plan.primaryDomain||dcConflictingLock(base,plan.primaryDomain))return base;
+    // Existing profile is authoritative; the proposal is internal metadata only.
+    return Object.assign({},base,{multiDomainIntegration:plan});
+  }
+  const old=api.buildDomainConfidenceProfile;
+  api.buildRound4MultiDomainConfidence=function(input,context){return proposal(md.build(input,context),md.VERSION);};
+  if(typeof old==="function")api.buildDomainConfidenceProfile=function(input,context){return attach(old.apply(this,arguments),input,context);};
+  api.__marionRound4MultiDomainConfidenceV1=true;
+  /* MARION_ROUND4_CONFIDENCE_STABILITY_V2_START */
+  api.scoreRound4Domains=function(input,context={}){return proposal(md.build(input,context),V);};
+  api.MARION_ROUND4_CONFIDENCE_STABILITY_VERSION=V;
+  api.__marionRound4ConfidenceStabilityV2=true;
+  /* MARION_ROUND4_CONFIDENCE_STABILITY_V2_END */
+  /* MARION_ROUND4_PAIR_CONFIDENCE_V1_START */
+  if(pc){
+    api.MARION_ROUND4_PAIR_CONFIDENCE_VERSION=pc.VERSION;
+    api.__marionRound4PairConfidenceV1=true;
+  }
+  /* MARION_ROUND4_PAIR_CONFIDENCE_V1_END */
+  /* MARION_ROUND43_SUPPORTING_CONFIDENCE_V1_START */
+  api.buildRound43SupportingConfidence=function(input,context={}){
+    if(!pc)return null;
+    const plan=pc.build(input,context);
+    if(plan.domains.length<2||plan.mode==="single")return null;
+    return Object.assign(proposal(plan,SV),{pairMode:plan.mode,recursiveHandoffProhibited:true,
+      mergedDisclosureSinglePass:true,hardStopLayer:28});
+  };
+  api.MARION_ROUND43_SUPPORTING_CONFIDENCE_VERSION=SV;
+  api.default=api.buildDomainConfidenceProfile;
+  api.__round43SupportConfidence=true;
+  /* MARION_ROUND43_SUPPORTING_CONFIDENCE_V1_END */
+})();
+/* MARION_ROUND4_MULTIDOMAIN_CONFIDENCE_V1_END */
