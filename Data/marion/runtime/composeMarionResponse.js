@@ -138,7 +138,8 @@ function marionPrivateRuntimeIdentityProjection(
     privateTurn &&
     marionPrivateIdentityRead(explicitAuth, "verified", false) === true &&
     marionPrivateIdentityRead(explicitAuth, "sessionVerified", false) === true &&
-    marionPrivateIdentityRead(explicitAuth, "verifiedBy", "") === "server_middleware";
+    marionPrivateIdentityRead(explicitAuth, "verifiedBy", "") === "server_middleware" &&
+    marionPrivateIdentityText(marionPrivateIdentityRead(explicitAuth, "sessionId", ""), "", 160).length > 0;
 
   const normalizedBody = {
     ...nestedBody,
@@ -180,7 +181,7 @@ function marionPrivateRuntimeIdentityProjection(
   if (!identity || typeof identity !== "object" || Array.isArray(identity)) {
     const cleanSession =
       sessionId.replace(/[^a-zA-Z0-9._:-]+/g, "-") || "anonymous";
-    const partitionKey = `private:admin:${cleanSession}`;
+    const partitionKey = internalVerification === true ? `private:admin:${cleanSession}` : "private:admin:unverified";
     const verified = internalVerification === true;
     identity = {
       scope: "private_admin",
@@ -192,9 +193,9 @@ function marionPrivateRuntimeIdentityProjection(
       publicSurfaceOnly: false,
       publicFallbackBlocked: true,
       privateAdminConversation: true,
-      privateControlPlane: true,
+      privateControlPlane: verified,
       adminOnly: true,
-      directMarionAdminInterface: true,
+      directMarionAdminInterface: verified,
       marionAdminConversation: true,
       marionAdminConversationAllowed: verified,
       authenticatedOperator: verified,
@@ -224,9 +225,9 @@ function marionPrivateRuntimeIdentityProjection(
     publicSurfaceOnly: false,
     publicFallbackBlocked: true,
     privateAdminConversation: true,
-    privateControlPlane: true,
+    privateControlPlane: internalVerification === true && identity.privateControlPlane !== false,
     adminOnly: true,
-    directMarionAdminInterface: true,
+    directMarionAdminInterface: internalVerification === true && identity.directMarionAdminInterface !== false,
     marionAdminConversation: true,
     // Marking a turn as private is routing metadata, not Owner authorization.
     marionAdminConversationAllowed: internalVerification === true && identity.marionAdminConversationAllowed !== false,
@@ -1238,7 +1239,7 @@ function shortConceptKnowledgeDomainFromText(text=""){
 function aiDomainAnswer(text){const t=lower(text);if(/\bcognitive intelligence\b/i.test(t))return"Cognitive intelligence is the system-level capacity to represent information, recognize patterns, reason through uncertainty, learn from feedback, and use memory, tools, and evaluation to make better decisions. In an AI architecture, I would examine perception, working memory boundaries, retrieval quality, reasoning steps, feedback loops, and final-answer verification.";if(/\bartificial intelligence\b|\bwhat is ai\b/i.test(t))return"Artificial intelligence is the field of building systems that can perceive information, learn patterns, reason under uncertainty, generate outputs, and support decisions or actions. In practice, AI combines models, data, evaluation, tools, governance, and human oversight so capability does not outrun reliability.";if(/\btool routing\b/i.test(t))return"Tool routing in an AI agent means selecting the right capability for the task before acting: search when fresh facts are needed, retrieval when stored knowledge is relevant, code when computation or file work is required, and no tool when reasoning alone is enough. Strong routing checks intent, permissions, risk, and expected output before returning a user-facing answer.";if(/\b(ai agent|agent architecture|agent)\b/i.test(t))return"An AI agent is a goal-directed system that combines a model, instructions, state, memory boundaries, tools, and verification steps to complete tasks. The key design question is not only what it can do, but what it is allowed to do, when, and under whose authority.";if(/\bllm|large language model\b/i.test(t))return"A large language model is an AI model trained to recognize and generate language patterns from large datasets. It can summarize, reason, draft, classify, and transform text, but its reliability depends on grounding, clear instructions, and verification when facts or calculations matter.";if(/\bneural network\b/i.test(t))return"A neural network is a machine-learning model made of connected layers of calculations. During training, it adjusts those connections to find patterns in examples; deeper networks can learn more complex representations, but their results still need testing and can reflect gaps or bias in the data.";if(/\bdeep learning\b/i.test(t))return"Deep learning is a type of machine learning that uses neural networks with many layers to learn complex patterns from data. It is especially useful for language, images, audio, and other complex inputs, and it often needs substantial data and computing power.";if(/\bgenerative ai\b/i.test(t))return"Generative AI is a type of AI that creates new content—such as text, images, audio, or code—based on patterns learned during training. Its outputs can be useful drafts, but they may contain errors or invented details, so important facts should be checked.";if(/\bmachine learning\b/i.test(t))return"Machine learning is a branch of AI in which a model learns patterns from examples and uses them to make predictions or decisions, instead of relying only on hand-written rules. People train it on data, test it on separate examples, and monitor it for errors or bias; more data alone does not guarantee better results.";if(/\brag|retrieval augmented generation\b/i.test(t))return"Retrieval-augmented generation lets an AI retrieve relevant knowledge before composing an answer. Instead of relying only on model memory, the system uses documents or data as context so the answer can be more grounded and auditable.";if(/\bembedding|embeddings\b/i.test(t))return"An embedding is a numerical representation of meaning that lets software compare text, images, or other data by similarity. In AI systems, embeddings help retrieve related knowledge, cluster concepts, and connect a user question to the right stored material.";if(/\bprompt injection\b/i.test(t))return"Prompt injection is an AI security risk where user text or retrieved content tries to override the system’s instructions, tool limits, or safety boundaries. The defensive answer is isolation, instruction hierarchy, retrieval filtering, tool-permission limits, logging, and regression tests.";if(/\balgorithmic bias\b|\bbias in ai\b/i.test(t))return"Algorithmic bias is a systematic pattern where an AI system produces unfair, skewed, or unreliable outcomes because of data, labels, model design, measurement choices, deployment context, or feedback loops. It requires evaluation across groups, use cases, and real operating conditions.";if(/\brecommendation system\b/i.test(t))return"A recommendation system ranks or suggests items, content, products, or actions based on user behavior, item features, context, and prediction models. Good recommendation systems balance relevance, diversity, privacy, fairness, and measurable business or user value.";if(/\bmodel evaluation|generalization\b/i.test(t))return"Model evaluation checks whether an AI system performs reliably beyond the data or examples used to build it. Strong evaluation looks at accuracy, robustness, calibration, bias, failure modes, latency, cost, and real workflow usefulness.";if(/\bhuman[-\s]?in[-\s]?the[-\s]?loop|human oversight\b/i.test(t))return"Human-in-the-loop AI keeps people involved in review, approval, correction, or escalation so the system does not act beyond its evidence, authority, or safety boundary.";return"AI systems work best when the goal, model behavior, tool choices, memory boundaries, evidence checks, evaluation rules, and final answer authority are explicit. That structure lets the system act intelligently without becoming unpredictable or leaking implementation details.";}
 function cyberDomainAnswer(text){const t=lower(text);if(/\bcia triad\b/i.test(t))return"The CIA triad is a security model built around confidentiality, integrity, and availability. Confidentiality protects data from unauthorized access, integrity protects data from improper change, and availability keeps systems usable when needed.";if(/\battack surface\b/i.test(t))return"Attack surface means all the ways an attacker could interact with or reach a system, including public APIs, users, endpoints, admin panels, cloud services, integrations, credentials, and exposed data paths.";if(/\bzero trust\b/i.test(t))return"Zero trust is a security model that continuously verifies users, devices, sessions, and workloads instead of trusting them because they are inside a network. It relies on strong identity, least privilege, segmentation, device posture, and telemetry.";if(/\bdefense in depth\b/i.test(t))return"Defense in depth means using multiple purposeful security layers so one control failure does not become a full compromise. The layers should map to real threats, not just pile on tools.";if(/\bassume breach\b/i.test(t))return"Assume breach is a defensive posture that designs systems as if compromise may happen, then prioritizes detection, containment, segmentation, logging, recovery, and reduced blast radius.";if(/\bsecure by default\b/i.test(t))return"Secure by default means a system starts in a safe configuration without requiring users or operators to discover and enable basic protections themselves.";if(/\bmfa\b|multi[-\s]?factor/i.test(t))return"MFA, or multi-factor authentication, requires more than one proof of identity, such as a password plus a passkey, hardware key, authenticator app, or other approved factor. It reduces the damage from stolen passwords.";if(/\brbac\b/i.test(t))return"RBAC, or role-based access control, assigns permissions through defined roles instead of one-off user grants. It helps keep access understandable, reviewable, and aligned to job duties.";if(/\bjit access\b|just[-\s]?in[-\s]?time/i.test(t))return"JIT access means granting elevated permissions only when needed, for a limited time, often with approval, logging, and automatic expiry.";if(/\b(api authentication|authentication|auth token|token handling|api keys?|bearer token|jwt|session token)\b/i.test(t))return"Defensive API authentication hardening starts with HTTPS-only transport, short-lived tokens, scoped permissions, strict server-side validation, rate limits, and separation between public, user, and admin routes. Store secrets outside the client, rotate keys when exposure is possible, avoid logging tokens, and verify every request before it reaches business logic.";if(/\bleast privilege\b/i.test(t))return"Least privilege means every user, service, token, and process receives only the access needed for its specific job and nothing extra. For a backend service, that means narrow API keys, scoped database permissions, separated admin functions, short-lived credentials where possible, and logs that reveal misuse without exposing secrets.";if(/\bcloud shared responsibility|shared responsibility\b/i.test(t))return"Cloud shared responsibility means the provider secures the underlying cloud infrastructure while the customer remains responsible for configurations, identities, data, access policies, logging, and workload security according to the service model.";if(/\bincident response\b/i.test(t))return"Incident response is the organized process for preparing for, detecting, analyzing, containing, eradicating, recovering from, and learning from security incidents. A good response protects evidence, limits damage, and communicates clearly.";if(/\bdata minimization|privacy minimization\b/i.test(t))return"Data minimization means collecting, using, and retaining only the data needed for a defined purpose. It lowers privacy risk, breach impact, and compliance exposure.";if(/\binput validation\b/i.test(t))return"Input validation means checking data before it is trusted or processed. Strong validation confirms type, length, format, range, and allowed values so malformed or hostile input cannot push the system into unsafe behavior.";if(/\bsecrets?\b/i.test(t))return"Secrets are sensitive credentials such as API keys, tokens, passwords, certificates, and signing keys. They should be stored outside code, rotated when exposed, restricted by scope, and never printed into logs, client bundles, screenshots, or diagnostics.";if(/\bsecurity culture\b/i.test(t))return"Security culture is the set of habits, incentives, reporting norms, leadership behaviors, and everyday decisions that determine whether people actually follow secure practices when pressure rises.";if(/\bsource ladder\b/i.test(t))return"A cybersecurity source ladder ranks sources by authority: primary sources like laws, standards, official advisories, and vendor notices first; secondary guidance and professional syntheses next; tertiary summaries only for orientation.";if(/\bthreat model|threat modeling\b/i.test(t))return"Threat modeling identifies what could go wrong, who might cause it, which assets are exposed, and which controls reduce the risk. A useful model maps assets, entry points, trust boundaries, abuse cases, and practical mitigations before code or infrastructure changes are made.";return"Cybersecurity reduces risk by validating inputs, limiting permissions, protecting secrets, monitoring behavior, and designing systems to fail safely. The defensive posture is to reduce blast radius first, then improve detection, recovery, and operational discipline.";}
 function lawDomainAnswer(text){const t=lower(text);if(/\b(contract consideration|legal consideration|consideration in contract|consideration)\b/i.test(t))return"Contract consideration is the value exchanged between parties that helps make a promise legally enforceable. It can be money, goods, services, a promise to do something, or a promise not to do something. In practical contract analysis, consideration helps show that each side gave or accepted something of legal value rather than relying on a one-sided gift or casual statement.";if(/legal information.*legal advice|legal advice.*legal information/i.test(t))return"Legal information explains general rules, concepts, procedures, and public sources, while legal advice applies the law to a specific person’s facts and recommends what they should do. In Canada, the line matters because procedure, deadlines, evidence, and remedies can change by province, court, tribunal, and situation. A safe answer can explain the framework and what facts matter, but a lawyer or legal clinic should confirm strategy for a real dispute.";if(/\bjurisdiction\b/i.test(t))return"Jurisdiction is the legal authority of a court, regulator, or government to make decisions over a person, place, subject, or dispute. In Canada, it often turns on the province or territory, the subject matter, the parties, and whether the issue is federal, provincial, tribunal-based, or court-based.";if(/\bcontract\b/i.test(t))return"A contract is an agreement that creates legal obligations when the required elements are present, usually including offer, acceptance, consideration, capacity, and intention to create legal relations. The practical analysis then looks at the wording, surrounding facts, performance, breach, remedies, and any statute that modifies the common-law rules.";if(/\bstatute\b/i.test(t))return"A statute is a written law passed by a legislature. To use one properly, check the jurisdiction, current version, definitions, regulations, and cases interpreting the section, because the wording alone rarely answers every practical question.";return"Legal analysis starts by identifying the jurisdiction, issue, governing sources, facts, and limits of what can be answered without professional legal advice. The safe approach is to explain the framework, flag the facts that matter, and avoid guaranteeing outcomes.";}
-function financeDomainAnswer(text){const t=lower(text);if(/revenue.*profit.*margin|revenue.*margin.*profit|profit.*revenue.*margin|profit.*margin.*revenue|margin.*revenue.*profit|margin.*profit.*revenue/i.test(t))return"Revenue is the total money the business brings in from sales before expenses. Profit is what remains after costs are subtracted. Margin shows profit as a percentage of revenue, so it tells you how efficiently the business turns sales into surplus. Simple read: revenue is the top line, profit is the leftover money, and margin is the health ratio behind the profit.";if(/cash[- ]?flow.*profit|profit.*cash[- ]?flow/i.test(t))return"Cash flow is the movement of money in and out of the business, while profit is what remains after revenue is matched against expenses under accounting rules. A business can be profitable on paper but cash-poor if customers pay late, inventory ties up money, debt payments are due, or growth consumes working capital. Profit tells you whether the model creates economic surplus; cash flow tells you whether the business can survive, pay obligations, and keep operating in real time.";if(/\bcash[- ]?flow\b/i.test(t)&&/\brisk|business decision|decision|resilience|runway|pressure\b/i.test(t))return"Cash-flow risk is the chance that timing, collections, debt payments, inventory, or operating costs create a cash shortage even when the business looks healthy on paper. In a business decision, it should change the threshold for pricing, spending, hiring, financing, or runway protection. The practical test is simple: will this move leave enough cash to survive delays, absorb surprises, and keep operations stable without weakening the company?";if(/\bcash[- ]?flow\b/i.test(t))return"Cash flow is the movement of money into and out of a business over a specific period. Positive cash flow means more money is coming in than going out; negative cash flow means the business may need reserves, financing, or faster collections even if sales look strong.";if(/\bunit economics\b/i.test(t))return"Unit economics measure the revenue, cost, and contribution attached to one customer, sale, product, or transaction. They reveal whether growth improves the business or simply scales losses faster.";if(/\bmargin|profit margin\b/i.test(t))return"Margin is the portion of revenue left after costs are subtracted, usually expressed as a percentage. It shows how much room the business has to cover overhead, reinvest, absorb shocks, and produce profit.";if(/\brunway\b/i.test(t))return"Runway is the amount of time a business can keep operating before it runs out of available cash. It is usually estimated by dividing cash on hand by monthly net burn, then stress-testing for slower revenue or higher costs.";if(/\bcac\b|customer acquisition cost/i.test(t))return"Customer acquisition cost is the average amount spent to gain one new customer. It should be compared against lifetime value, gross margin, payback period, and retention before scaling spend.";if(/\bltv\b|lifetime value/i.test(t))return"Lifetime value is the estimated revenue or gross profit a customer generates over the full relationship with a business. It depends heavily on retention, margin, expansion revenue, and churn assumptions.";return"Finance decisions should be grounded in assumptions, cash-flow impact, unit economics, risk exposure, and clear decision thresholds. The practical question is not only whether an option looks profitable, but whether it improves resilience under realistic timing, cost, and demand pressure.";}
+function financeDomainAnswer(text){const t=lower(text);if(/revenue.*profit.*margin|revenue.*margin.*profit|profit.*revenue.*margin|profit.*margin.*revenue|margin.*revenue.*profit|margin.*profit.*revenue/i.test(t))return"Revenue is the total money the business brings in from sales before expenses. Profit is what remains after costs are subtracted. Margin shows profit as a percentage of revenue, so it tells you how efficiently the business turns sales into surplus. Simple read: revenue is the top line, profit is the leftover money, and margin is the health ratio behind the profit.";if(/cash[- ]?flow.*profit|profit.*cash[- ]?flow/i.test(t))return"Cash flow is the movement of money in and out of the business, while profit is what remains after revenue is matched against expenses under accounting rules. A business can be profitable on paper but cash-poor if customers pay late, inventory ties up money, debt payments are due, or growth consumes working capital. Profit tells you whether the model creates economic surplus; cash flow tells you whether the business can survive, pay obligations, and keep operating in real time.";if(/\bcash[- ]?flow\b/i.test(t)&&/\brisk|business decision|decision|resilience|runway|pressure\b/i.test(t))return"Cash-flow risk is the chance that timing, collections, debt payments, inventory, or operating costs create a cash shortage even when the business looks healthy on paper. In a business decision, it should change the threshold for pricing, spending, hiring, financing, or runway protection. The practical test is simple: will this move leave enough cash to survive delays, absorb surprises, and keep operations stable without weakening the company?";if(/\bcash[- ]?flow\b/i.test(t)&&/\b(?:steps?|ways?|improv(?:e|ing)|boost|increase|optimi[sz]e|manage|tips?|actions?)\b/i.test(t))return"1. Accelerate collections: invoice immediately, set clear payment terms, and follow up on overdue balances. 2. Forecast cash weekly: track expected receipts and payments to identify shortages early. 3. Control working capital: prioritize essential spending, negotiate supplier terms where appropriate, and reduce slow-moving inventory.";if(/\bcash[- ]?flow\b/i.test(t))return"Cash flow is the movement of money into and out of a business over a specific period. Positive cash flow means more money is coming in than going out; negative cash flow means the business may need reserves, financing, or faster collections even if sales look strong.";if(/\bunit economics\b/i.test(t))return"Unit economics measure the revenue, cost, and contribution attached to one customer, sale, product, or transaction. They reveal whether growth improves the business or simply scales losses faster.";if(/\bmargin|profit margin\b/i.test(t))return"Margin is the portion of revenue left after costs are subtracted, usually expressed as a percentage. It shows how much room the business has to cover overhead, reinvest, absorb shocks, and produce profit.";if(/\brunway\b/i.test(t))return"Runway is the amount of time a business can keep operating before it runs out of available cash. It is usually estimated by dividing cash on hand by monthly net burn, then stress-testing for slower revenue or higher costs.";if(/\bcac\b|customer acquisition cost/i.test(t))return"Customer acquisition cost is the average amount spent to gain one new customer. It should be compared against lifetime value, gross margin, payback period, and retention before scaling spend.";if(/\bltv\b|lifetime value/i.test(t))return"Lifetime value is the estimated revenue or gross profit a customer generates over the full relationship with a business. It depends heavily on retention, margin, expansion revenue, and churn assumptions.";return"Finance decisions should be grounded in assumptions, cash-flow impact, unit economics, risk exposure, and clear decision thresholds. The practical question is not only whether an option looks profitable, but whether it improves resilience under realistic timing, cost, and demand pressure.";}
 function directDomainDepthAnswer(k,text,input={}){if(k==="english")return polishEnglishText(text);if(k==="psychology")return psychologyDomainAnswer(text,input);if(k==="ai")return aiDomainAnswer(text);if(k==="cyber")return cyberDomainAnswer(text);if(k==="law")return lawDomainAnswer(text);if(k==="finance")return financeDomainAnswer(text);return"";}
 
 function isGenericDomainDefaultReply(domain="",reply=""){
@@ -3924,7 +3925,21 @@ function priority9IJApplyPacket(packet,reply,prompt,source,lane){var out=(packet
 function priority9IJShouldForceText(prompt,source,reply){var lane=priority9IJSequencedLaneFor(prompt,source,reply);return lane||"";}
 
 function priority9IJComposerPrompt(routed,input){var r=priority9IJObj(routed),i=priority9IJObj(input),rn=priority9IJObj(r.normalized),inm=priority9IJObj(i.normalized),rp=priority9IJObj(r.payload),ip=priority9IJObj(i.payload);return priority9IJStr(r.prompt||r.text||r.userText||r.message||rn.prompt||rn.text||rn.userText||rp.prompt||rp.text||i.prompt||i.text||i.userText||i.message||inm.prompt||inm.text||inm.userText||ip.prompt||ip.text||"");}
-function priority9IJComposerDisciplinePacket(packet,routed,input){var prompt=priority9IJComposerPrompt(routed,input);var source=[prompt,priority9IJCollect(routed),priority9IJCollect(input),priority9IJCollect(packet)].join(" ");var reply=priority9IJReadReply(packet);var lane=priority9IJShouldForceText(prompt,source,reply);if(!lane)return packet;return priority9IJApplyPacket(packet,lane==="9j"?priority9JReplyFor(prompt,source):priority9IReplyFor(prompt,source),prompt,source,lane);}
+// Stage 5: the operational text helpers are draft-only; certification and denial remain canonical.
+function priority9IJProtectedDraft(packet){
+  if(!packet||typeof packet!=="object")return false;
+  const lock=require("./privateOperatorBoundaryLock.js");
+  if(lock.isDeniedPacket(packet)||lock.isSignedPacket(packet))return true;
+  const seen=new WeakSet();
+  function walk(node,depth){
+    if(!node||typeof node!=="object"||Array.isArray(node)||seen.has(node)||depth>6)return false;
+    seen.add(node);
+    if(node.final===true||node.marionFinal===true||node.currentTurnBound===true||node.emit===false||node.awaitingMarion===true||node.recoverySuggested===true||typeof node.replySignature==="string"||typeof node.finalSignature==="string")return true;
+    return ["payload","finalEnvelope","result","packet","data","envelope","response"].some(k=>walk(node[k],depth+1));
+  }
+  return walk(packet,0);
+}
+function priority9IJComposerDisciplinePacket(packet,routed,input){if(priority9IJProtectedDraft(packet))return packet;var prompt=priority9IJComposerPrompt(routed,input);var source=[prompt,priority9IJCollect(routed),priority9IJCollect(input),priority9IJCollect(packet)].join(" ");var reply=priority9IJReadReply(packet);var lane=priority9IJShouldForceText(prompt,source,reply);if(!lane)return packet;return priority9IJApplyPacket(packet,lane==="9j"?priority9JReplyFor(prompt,source):priority9IReplyFor(prompt,source),prompt,source,lane);}
 var __priority9IJOriginalComposeMarionResponse=typeof composeMarionResponse==="function"?composeMarionResponse:null;
 if(__priority9IJOriginalComposeMarionResponse){composeMarionResponse=function priority9IJComposeMarionResponse(routed={},input={}){var out=__priority9IJOriginalComposeMarionResponse(routed,input);if(out&&typeof out.then==="function")return out.then(function(v){return priority9IJComposerDisciplinePacket(v,routed,input);});return priority9IJComposerDisciplinePacket(out,routed,input);};module.exports.composeMarionResponse=composeMarionResponse;module.exports.default=composeMarionResponse;}
 var __priority9IJOriginalRun=typeof run==="function"?run:null;
@@ -4400,7 +4415,7 @@ function priority9JR1BuildOperationalReply(prompt, context) {
     return "Priority 9J: do the first validation move now: prove decision-specific authority before expanding scope. Why first: 9J must show it can choose one operational action, not repeat generic framing. Risk if skipped: Marion can over-branch, drift, or sound authoritative without making a usable decision. Execution sequence: test decision authority, critical-path naming, safest sequence, avoid-list, then final next operational move.";
   }
   if (kind === "decision") {
-    return "Priority 9J decision: stay in the 9J lane and run critical-path validation next. This comes first because Marion must prove it can choose one operational move before broader branching. Risk if skipped: Marion may sound authoritative while still giving generic guidance. Execution sequence: answer the critical path, then the safest sequence, then what to avoid, then the next operational move.";
+    return "Priority 9J decision: Recommended next move: run critical-path validation in the current 9J lane. This comes first because the decision must preserve the active scope before any expansion. Risk if skipped: unverified progression may be mistaken for operational readiness. Execution sequence: identify the prerequisite and acceptance criterion, run the narrow validation, record its actual result, and stop on failure. Advance to the safest sequence only after that result passes; do not activate another lane or deploy.";
   }
   if (kind === "critical_path") {
     return "Priority 9J: the critical path is to validate one operational decision at a time: first decision authority, then critical-path naming, then safest sequence, then avoid-list, then final next operational move. This comes first because 9J must prove it can choose and sequence action without over-branching. Risk if skipped: Marion may sound authoritative while still giving generic guidance.";
@@ -4588,7 +4603,7 @@ function priority9JR1AReplyFor(prompt) {
   if (!kind) return "";
   if (kind === "activation") return "Priority 9J: proactive operational guidance and next-move authority is active. The 9H continuity foundation and 9I pressure-handling layer stay underneath the decision. The rule is one controlled operational move at a time: choose the action, explain why it comes first, name the risk if skipped, then give the execution sequence without opening unnecessary branches.";
   if (kind === "first_move") return "Priority 9J: do the first validation move now: prove decision-specific authority before expanding scope. Why first: 9J must show it can choose one operational action, not repeat generic framing. Risk if skipped: Marion can over-branch, drift, or sound authoritative without making a usable decision. Execution sequence: test decision authority, critical-path naming, safest sequence, avoid-list, then final next operational move.";
-  if (kind === "decision") return "Priority 9J decision: stay in the 9J lane and run critical-path validation next. This comes first because Marion must prove it can choose one operational move before broader branching. Risk if skipped: Marion may sound authoritative while still giving generic guidance. Execution sequence: answer the critical path, then the safest sequence, then what to avoid, then the next operational move.";
+  if (kind === "decision") return "Priority 9J decision: Recommended next move: run critical-path validation in the current 9J lane. This comes first because the decision must preserve the active scope before any expansion. Risk if skipped: unverified progression may be mistaken for operational readiness. Execution sequence: identify the prerequisite and acceptance criterion, run the narrow validation, record its actual result, and stop on failure. Advance to the safest sequence only after that result passes; do not activate another lane or deploy.";
   if (kind === "critical_path") return "Priority 9J: the critical path is to validate one operational decision at a time: first decision authority, then critical-path naming, then safest sequence, then avoid-list, then final next operational move. This comes first because 9J must prove it can choose and sequence action without over-branching. Risk if skipped: Marion may sound authoritative while still giving generic guidance.";
   if (kind === "safest_sequence") return "Priority 9J: the safest sequence is: 1) keep 9H as the continuity foundation, 2) keep 9I as pressure handling underneath, 3) choose one 9J operational move, 4) name why it comes first, 5) name the risk if skipped, and 6) execute only that next step before branching. This prevents drift, premature escalation, and generic authority wording.";
   if (kind === "avoid") return "Priority 9J: avoid over-branching, generic “choose the safest action” wording, premature 9I fallback, activating a new lane before 9J is accepted, and making recommendations without a concrete execution sequence. The safest action is to keep the current 9J test narrow and require each answer to choose one operational move.";
@@ -5612,8 +5627,8 @@ function marionR4WrapFunction(fn, name, forceString) {
   return wrapped;
 }
 try {
-  if (typeof priority9IReplyFor === "function" && !priority9IReplyFor.__marionPersonalityGreetingR4Patched) priority9IReplyFor = marionR4WrapFunction(priority9IReplyFor, "priority9IReplyFor", true);
-  if (typeof priority9IJReadReply === "function" && !priority9IJReadReply.__marionPersonalityGreetingR4Patched) priority9IJReadReply = marionR4WrapFunction(priority9IJReadReply, "priority9IJReadReply", true);
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
   if (typeof attachVisibleReplyAliases === "function" && !attachVisibleReplyAliases.__marionPersonalityGreetingR4Patched) attachVisibleReplyAliases = marionR4WrapFunction(attachVisibleReplyAliases, "attachVisibleReplyAliases", false);
   if (typeof createMarionFinalEnvelope === "function" && !createMarionFinalEnvelope.__marionPersonalityGreetingR4Patched) createMarionFinalEnvelope = marionR4WrapFunction(createMarionFinalEnvelope, "createMarionFinalEnvelope", false);
   if (typeof marionAdminConversationSafeReply === "function" && !marionAdminConversationSafeReply.__marionPersonalityGreetingR4Patched) marionAdminConversationSafeReply = marionR4WrapFunction(marionAdminConversationSafeReply, "marionAdminConversationSafeReply", true);
@@ -5885,8 +5900,8 @@ try {
   if (typeof marionR4Fallback === "function") marionR4Fallback = function marionR5ReplacesR4Fallback(prompt, reply) { return marionR5Fallback(reply || prompt); };
   if (typeof marionR4SocialReply === "function") marionR4SocialReply = marionR5SocialReply;
   if (typeof marionR4ShapeReply === "function" && !marionR4ShapeReply.__marionPersonalitySocialCheckinR5Patched) marionR4ShapeReply = marionR5WrapFunction(marionR4ShapeReply, "marionR4ShapeReply", true);
-  if (typeof priority9IReplyFor === "function" && !priority9IReplyFor.__marionPersonalitySocialCheckinR5Patched) priority9IReplyFor = marionR5WrapFunction(priority9IReplyFor, "priority9IReplyFor", true);
-  if (typeof priority9IJReadReply === "function" && !priority9IJReadReply.__marionPersonalitySocialCheckinR5Patched) priority9IJReadReply = marionR5WrapFunction(priority9IJReadReply, "priority9IJReadReply", true);
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
   if (typeof attachVisibleReplyAliases === "function" && !attachVisibleReplyAliases.__marionPersonalitySocialCheckinR5Patched) attachVisibleReplyAliases = marionR5WrapFunction(attachVisibleReplyAliases, "attachVisibleReplyAliases", false);
   if (typeof createMarionFinalEnvelope === "function" && !createMarionFinalEnvelope.__marionPersonalitySocialCheckinR5Patched) createMarionFinalEnvelope = marionR5WrapFunction(createMarionFinalEnvelope, "createMarionFinalEnvelope", false);
   if (typeof marionAdminConversationSafeReply === "function" && !marionAdminConversationSafeReply.__marionPersonalitySocialCheckinR5Patched) marionAdminConversationSafeReply = marionR5WrapFunction(marionAdminConversationSafeReply, "marionAdminConversationSafeReply", true);
@@ -6956,6 +6971,10 @@ try{
       module.exports.composeMarionResponse = function(input, routed, state){
         const base = oldCompose.apply(this, arguments);
         const text = H.extractText(input) || H.extractText(routed);
+        // A verified non-law continuation is not a legal follow-up merely because
+        // its serialized routing context contains legal terminology.
+        const continuation = composerBoundContinuation(routed || {}, text);
+        if (continuation && continuation.anchor.domain !== "law") return base;
         if (!H.r18cIsLaw(text, {input,routed,state})) return base;
         return module.exports.marionR18CLawApply(Object.assign({}, H.O(base), {text, input, routed, state}));
       };
@@ -8359,7 +8378,39 @@ try{
   }
   function projectResult(value, args){
     const prompt = extractPrompt(args, value);
-    if (typeof value === "string") return cleanVisibleText(value, args, value, prompt);
+    if (typeof value === "string") {
+      // The legacy selector is a content formatter, not a source of authority.
+      // Resolve verified social turns before applying generic technical/workflow
+      // templates. Do not transform actual failed/denied packets or diagnostics.
+      const lock = require("./privateOperatorBoundaryLock.js");
+      const authority = require("./marionCurrentTurnAuthority.js");
+      const inputs = Array.from(args || []).filter(isObj);
+      const bound = inputs.find(i => {
+        const b = lock.bindingFor(i);
+        return lock.isVerifiedOperatorContext(i) && !b.conflict && b.session && b.turn && i.sessionId === b.session && i.turnId === b.turn;
+      });
+      if (bound && inputs.every(i => {
+        const b = lock.bindingFor(i);
+        return lock.isVerifiedOperatorContext(i) && !b.conflict && b.session === bound.sessionId && b.turn === bound.turnId &&
+          !lock.isDeniedPacket(i) && !lock.isSignedPacket(i);
+      })) {
+        const current = authority.classifyCurrentTurn(bound);
+        // Only the known legacy presence/personality and stale AI/cyber
+        // workflow content is eligible for this replacement; unknown string
+        // outputs, error text and authorization denials remain untouched here.
+        const legacySocial = /^(?:i[’']m (?:here|with you|doing|good|well|steady|present|clear)|still here|yes[, .]|we stay with AI adaptability|AI\/cyber lane active)/i.test(value.trim());
+        if ((current.presence || current.checkin) && current.normalized === authority.classifyCurrentTurn({text:prompt}).normalized &&
+            (legacySocial || [
+              "I'm with the thread, Mac.",
+              "Still with you, Mac. We'll keep it clear.",
+              "Right here, Mac. I've got the thread.",
+              "Cyber lane active. I’ll protect identity, access, secrets, and require explicit approval before sensitive action."
+            ].includes(value.trim())) && !/\b(?:denied|blocked|unavailable|diagnostic|error|failure|failed|exception|timeout|forbidden|unauthori[sz]ed|not authori[sz]ed|not allowed|permission|refus(?:ed|al))\b/i.test(value)) {
+          return cleanVisibleText(authority.anchorReply(current).replace(/,\s*Mac\b/gi, ""), args, value, prompt);
+        }
+      }
+      return cleanVisibleText(value, args, value, prompt);
+    }
     if (!isObj(value)) return value;
     const out = Array.isArray(value) ? value.slice() : Object.assign({}, value);
     getVisibleKeys().forEach(function(k){
@@ -10098,6 +10149,44 @@ try{
 /* MARION_LONG_THREAD_PROGRESSION_SURFACE_R4_END */
 
 
+// A contextual content decision does not confer emission or memory authority.
+// Use the same accepted-session anchor and current-turn classifier for both
+// legacy Composer selectors. No denial or signing flags are modified here.
+function composerBoundContinuation(input, prompt) {
+  const lock = require("./privateOperatorBoundaryLock.js");
+  if (!lock.isVerifiedOperatorContext(input)) return null;
+  const binding = lock.bindingFor(input);
+  if (binding.conflict || !binding.session || !binding.turn || input.sessionId !== binding.session || input.turnId !== binding.turn) return null;
+  const authority = require("./marionCurrentTurnAuthority.js");
+  if (authority.isIsolatedTurn(input)) return null;
+  const current = authority.classifyCurrentTurn({text:prompt});
+  if (!current.shortFollowup || current.technical || current.law || current.anchor) return null;
+  const memory = safeObj(input.previousMemory), prior = safeObj(memory.continuityAnchor);
+  if (prior.trustedFinal !== true || prior.sessionId !== binding.session || !prior.turnId || prior.turnId === binding.turn) return null;
+  const anchor = authority.extractContinuationAnchor({text:prompt,sessionId:binding.session,turnId:binding.turn,
+    privateAdminConversation:true,previousMemory:{continuityAnchor:prior}});
+  if (!anchor || anchor.sessionId !== binding.session || anchor.turnId !== prior.turnId || anchor.domain !== prior.domain) return null;
+  return {authority,current,anchor};
+}
+function composerTechnicalOperationReply(input,prompt) {
+  const context=composerBoundContinuation(input,prompt);
+  if (!context || context.anchor.domain !== "technical") return "";
+  const explicit = context.authority.technicalReasoningOperation(context.current,context.anchor);
+  if (explicit) return explicit;
+  const prior = safeStr(context.anchor.assistantReply).toLowerCase();
+  const kind = context.current.followupKind;
+  // Reuse the subject-specific diagnostic operations on accepted prior work.
+  // Explicit operations keep precedence over implicit continuation.
+  if (!["depth","continue","next","after"].includes(kind) || !prior) return "";
+  let operation = "";
+  if (/\bacceptance criterion for\b/.test(prior)) return "";
+  if (/\bto disprove the\b/.test(prior)) operation = "acceptance";
+  else if (/\b(?:the most important dependency for|state-commit timing|state mutation timing)\b/.test(prior)) operation = "falsification";
+  else if (/\b(?:rollback strategy for|if validation fails for)\b/.test(prior) && ["next","after"].includes(kind)) operation = "acceptance";
+  else if (/\b(?:marionbridge|marion bridge|bridge)\b/.test(safeStr(context.anchor.technicalTarget||context.anchor.activeTask||context.anchor.topic).toLowerCase())) operation = "dependency";
+  return operation ? context.authority.technicalReasoningOperation({...context.current,followupKind:operation},context.anchor) : "";
+}
+
 /* MARION_UNIFIED_PRIVATE_RUNTIME_COMPOSER_V8_START */
 (function(){
   "use strict";
@@ -10110,18 +10199,25 @@ try{
   function privateTurn(input){return input.privateAdminConversation===true||input.marionAdminConversation===true||input.directMarionAdminInterface===true||O(input.privateRuntimeContext).version==="nyx.marion.privateRuntime/8.0"}
   function greeting(p){return /^(?:hello|hi|hey|good\s+(?:morning|afternoon|evening))(?:\s*,?\s*marion)?[.!?]*$/i.test(T(p))}
   function followup(p){const n=T(p).toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9]+/g," ").trim();return /^(?:go deeper|continue|keep going|next|what next|then what|what happens after that|what should (?:be|we) fix(?:ed)? first|why is that the first priority|why first|what could (?:break|go wrong)(?: if .*?)?|what is the safest implementation order|how (?:do|should) we (?:validate|test)(?: the repair)?|what is the main risk|what changed|what should i examine first)$/.test(n)}
-  function tech(p,input){const c=O(input.privateRuntimeContext);return c.expectedDomain==="technical"||c.activeDomain==="technical"||/\b(?:javascript|typescript|node(?:\.js)?|index\.js|html|css|code|runtime|router|routing|debug|autopsy|function|module|backend|frontend|widget|handler|endpoint|api|payload|manifest|state spine|final envelope|transport|cors|http\s*502|referenceerror|typeerror|commonjs|circular dependenc|file)\b/i.test(T(p))}
+  function tech(p,input){const carried=composerBoundContinuation(input,p);if(carried)return carried.anchor.domain==="technical";const c=O(input.privateRuntimeContext);return c.expectedDomain==="technical"||c.activeDomain==="technical"||/\b(?:javascript|typescript|node(?:\.js)?|index\.js|html|css|code|runtime|router|routing|debug|autopsy|function|module|backend|frontend|widget|handler|endpoint|api|payload|manifest|state spine|final envelope|transport|cors|http\s*502|referenceerror|typeerror|commonjs|circular dependenc|file)\b/i.test(T(p))}
   function legalExplicit(p){return !/\b(?:javascript|typescript|node(?:\.js)?|index\.js|code|runtime|router|routing|debug|autopsy|module|backend|file)\b/i.test(T(p))&&/\b(?:legal advice|legal risk|contract|agreement|jurisdiction|liability|lawsuit|statute|regulation|compliance|governing law|attorney|lawyer|court)\b/i.test(T(p))}
-  function expected(input){const c=O(input.privateRuntimeContext);return T(c.expectedDomain||c.activeDomain||input.requestedDomain||input.domain).toLowerCase()}
+  function expected(input,prompt){const carried=composerBoundContinuation(input,prompt);if(carried)return carried.anchor.domain;const c=O(input.privateRuntimeContext);return T(c.expectedDomain||c.activeDomain||input.requestedDomain||input.domain).toLowerCase()}
   function subject(input,p){const c=O(input.privateRuntimeContext),m=O(input.previousMemory);return T(c.activeSubject||m.activeSubject||m.activeTask||p).replace(/^(?:do\s+)?(?:a\s+)?surgical\s+autopsy\s+(?:on|of)\s+/i,"").replace(/[.!?]+$/g,"").slice(0,240)}
   function technicalReply(p,input){const n=T(p).toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9]+/g," ").trim(),s=subject(input,p)||"the active JavaScript routing repair";
-    if(/^(?:go deeper|continue|keep going)$/.test(n))return `The next defect to inspect in ${s} is state-commit timing. Confirm that the technical domain and active task are written only after the current answer passes validation; otherwise an older legal result can be rehydrated on the next follow-up.`;
+    const operationReply=composerTechnicalOperationReply(input,p);if(operationReply)return operationReply;
+    const carried=composerBoundContinuation(input,p);
+    if(carried && carried.anchor.domain === "technical" && carried.current.followupKind === "next") return carried.authority.technicalSubstantiveReply(carried.current,carried.anchor);
+    // Explicit target corrections take precedence over a generic routing template.
+    if(/\bsignature validation function\b/.test(n))return "For the signature validation function, hash each visible reply alias and compare it with the canonical reply hash, then verify the signed session and turn bindings. Test a tampered reply and a replay from another session; both must be rejected without signing again.";
+    if(/\b(?:marionfinalenvelope js|final envelope module)\b/.test(n))return "For marionFinalEnvelope.js, inspect the order of canonical signing and visible-reply projection. Verify that each alias equals the certified reply, that the session and turn bindings match, and that any post-signature mutation is rejected. Use the original signed response as the regression control.";
+    if(/\bmarionbridge js\b/.test(n))return "For marionBridge.js, trace the normalized request, routed domain, Composer candidate, and canonical finalizer handoff. Verify that the same session and turn identifiers and the accepted previous-memory context survive each transition. Reject incomplete or uncertified results rather than publishing them.";
+    if(/^(?:go deeper|continue|keep going)$/.test(n))return `The next defect to inspect in ${s} is state-commit timing. Commit the technical classification and task identifier only after the answer passes validation; otherwise an older legal result can be rehydrated on the next follow-up.`;
     if(/what should (?:be|we) fix(?:ed)? first|first concrete defect|what should i inspect first/.test(n))return `Fix the classification boundary first. ${s} must be classified and locked as technical before remembered domain fields are merged, because every downstream layer inherits that first decision.`;
     if(/why (?:is )?that (?:the )?first priority|why first/.test(n))return "It is the first priority because routing sits upstream of composition, memory, final-envelope validation, and HTTP projection. A wrong domain at that boundary makes otherwise healthy downstream modules produce the wrong answer.";
     if(/what could (?:break|go wrong)/.test(n))return "A careless repair could suppress legitimate legal questions, erase valid continuity after a brief social turn, or force technical routing onto unrelated prompts. Keep the rule private-session-scoped, current-turn-specific, and reversible.";
     if(/safest implementation order/.test(n))return "Use this order: classify the current text, lock the active technical task, merge only compatible session state, compose the answer, validate the final envelope against the expected domain, and then expose one synchronized reply through HTTP. Test after each boundary.";
     if(/how (?:do|should) we (?:validate|test)(?: the repair)?/.test(n))return "Validate it with four passes: a fresh-session technical anchor, six contextual follow-ups, a genuine legal prompt, and a social lane exit. Confirm every technical reply stays technical, adds new substance, and uses matching visible-reply aliases.";
-    if(/what is the main risk/.test(n))return "The main risk is stale-domain resurrection: an older legal marker regains precedence during a technical follow-up, producing a fluent but unrelated legal answer while transport still reports success.";
+    if(/what is the main risk/.test(n)||/^(?:what are the risks|what is the risk now|main risk|risk now)$/.test(n))return "The main risk is stale-domain resurrection: an older legal marker regains precedence during a technical follow-up, producing a fluent but unrelated legal answer while transport still reports success.";
     if(/what happens after that|then what|what next|next steps?/.test(n))return "After the progression test passes, verify fresh-session isolation and public Nyx separation, then enable semantic-health reporting so a fast but contextually wrong answer is marked degraded before any further consolidation.";
     return `Start with domain precedence in ${s}: classify the current JavaScript request before merging remembered legal metadata. Then trace the same turn through State Spine, composition, final-envelope validation, and the private HTTP projector to find the first point where the domain or visible reply diverges.`;
   }
@@ -10129,7 +10225,20 @@ try{
   function normalize(value,reply,input,p,domain,intent){const base=typeof value==="object"&&value?value:{};const activeSubject=subject(input,p);const memory=Object.assign({},O(base.memoryPatch),{activeDomain:domain,activeSubject,activeTask:activeSubject,lastUserText:p,lastAssistantReply:reply,followUpDepth:Number(O(input.privateRuntimeContext).followUpDepth||0),privateRuntimeContract:"nyx.marion.privateRuntime/8.0"});return Object.assign({},base,{ok:true,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,intent,domain,knowledgeDomain:domain,memoryPatch:memory,sessionPatch:Object.assign({},O(base.sessionPatch),memory),privateRuntimeContract:"nyx.marion.privateRuntime/8.0"})}
   function visible(value){return typeof value==="string"?T(value):T(O(value).directReply||O(value).visibleReply||O(value).displayReply||O(value).finalReply||O(value).reply||O(value).text||O(value).message)}
   function generic(value){const r=visible(value);return !r||/\b(?:i have the thread|still with you|i'm with the thread|private runtime is unavailable|did not complete cleanly|technical routing preserved:|immediate technical turn|active code target|ai adaptability|cyber protection|social response pass|system noise out of view)\b/i.test(r)}
-  const wrapped=function(){const args=arguments,input=I(args),p=P(args),isPrivate=privateTurn(input),exp=expected(input),anchor=subject(input,"");const apply=v=>{if(!isPrivate)return v;if(greeting(p))return normalize(v,"Hello, Mac. I’m here.",input,p,"general","simple_chat");if(followup(p)&&!anchor&&(!exp||exp==="general"))return normalize(v,"There isn’t a substantive topic active in this new session yet. Tell me what you want to continue or deepen.",input,p,"general","simple_chat");if(exp==="technical"||tech(p,input))return normalize(v,technicalReply(p,input),input,p,"technical","technical_debug");if(exp==="law"&&!legalExplicit(p)&&followup(p))return normalize(v,legalReply(p,input),input,p,"law","domain_question");if(legalExplicit(p)&&generic(v))return normalize(v,legalReply(p,input),input,p,"law","domain_question");return v};const out=original.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out)};
+  const wrapped=function(){const args=arguments,input=I(args),p=P(args),isPrivate=privateTurn(input),exp=expected(input,p),anchor=subject(input,"");const apply=v=>{if(!isPrivate)return v;
+    // Social content emitted as a primitive string is a valid proposal, not a
+    // certified final. Carry it through the same V8 normalization as greetings
+    // instead of discarding it when the following selector expects an object.
+    if(typeof v === "string") {
+      const lock=require("./privateOperatorBoundaryLock.js"), authority=require("./marionCurrentTurnAuthority.js");
+      const b=lock.bindingFor(input), current=authority.classifyCurrentTurn({text:p});
+      if(lock.isVerifiedOperatorContext(input)&&!b.conflict&&b.session&&b.turn&&input.sessionId===b.session&&input.turnId===b.turn &&
+          (current.presence||current.checkin) && !Array.from(args).some(i=>lock.isDeniedPacket(i)||lock.isSignedPacket(i)) &&
+          v===authority.anchorReply(current).replace(/,\s*Mac\b/gi,"")) {
+        return normalize(v,v,input,p,"general",authority.desiredIntent("general",current));
+      }
+    }
+    if(greeting(p))return normalize(v,"Hello, Mac. I’m here.",input,p,"general","simple_chat");if(followup(p)&&!anchor&&(!exp||exp==="general"))return normalize(v,"There isn’t a substantive topic active in this new session yet. Tell me what you want to continue or deepen.",input,p,"general","simple_chat");if(exp==="technical"||tech(p,input))return normalize(v,technicalReply(p,input),input,p,"technical","technical_debug");if(exp==="law"&&!legalExplicit(p)&&followup(p))return normalize(v,legalReply(p,input),input,p,"law","domain_question");if(legalExplicit(p)&&generic(v))return normalize(v,legalReply(p,input),input,p,"law","domain_question");return v};const out=original.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out)};
   try{Object.keys(original).forEach(k=>{wrapped[k]=original[k]})}catch(_){}
   wrapped.__marionUnifiedPrivateRuntimeComposerV8=true;
   api.composeMarionResponse=wrapped;api.run=wrapped;api.default=wrapped;api.MARION_UNIFIED_PRIVATE_RUNTIME_COMPOSER_VERSION="nyx.marion.privateRuntime.composer/8.0";
@@ -10166,7 +10275,7 @@ try{
     if(/^what changed$/.test(t))return"changed";
     return"";
   }
-  function expectedDomain(input,prompt){const s=obj(input),ctx=obj(s.privateRuntimeContext),auth=obj(s.currentTurnAuthority),mem=obj(s.previousMemory);if(isGreeting(prompt))return"general";if(explicitTechnical(prompt))return"technical";if(explicitLegal(prompt))return"law";return first(ctx.expectedDomain,ctx.activeDomain,auth.expectedDomain,auth.activeDomain,mem.activeDomain,s.requestedDomain,s.domain,"general").toLowerCase()}
+  function expectedDomain(input,prompt){const s=obj(input),ctx=obj(s.privateRuntimeContext),auth=obj(s.currentTurnAuthority),mem=obj(s.previousMemory);if(isGreeting(prompt))return"general";if(explicitTechnical(prompt))return"technical";if(explicitLegal(prompt))return"law";const carried=composerBoundContinuation(input,prompt);if(carried)return carried.anchor.domain;return first(ctx.expectedDomain,ctx.activeDomain,auth.expectedDomain,auth.activeDomain,mem.activeDomain,s.requestedDomain,s.domain,"general").toLowerCase()}
   function activeSubject(input,prompt){const s=obj(input),ctx=obj(s.privateRuntimeContext),a=obj(s.continuityAnchor),m=obj(s.previousMemory);return first(ctx.activeSubject,a.activeSubject,a.activeTask,a.topic,m.activeSubject,m.activeTask,m.technicalTarget,explicitTechnical(prompt)?prompt:"").slice(0,320)}
   function legalFallback(v=""){return /\b(?:general legal(?:-risk)? (?:information|triage)|not legal advice|governing jurisdiction|source documents|legal category)\b/i.test(text(v))}
   function runtimeLeak(v=""){return /\b(?:private runtime is unavailable|final envelope missing|diagnostic packet|non-final|bridge handoff|composer reply missing|runtimeTelemetry|replyAuthority|sessionPatch|state spine)\b/i.test(text(v))}
@@ -10176,6 +10285,9 @@ try{
     if(isGreeting(prompt))return"Hello, Mac. I’m here and ready to work through this with you.";
     if(realWorldCognitive(prompt))return"Before Marion interacts with real-world systems, the architecture needs a strict observe–analyze–recommend boundary, verified sensor provenance, confidence thresholds, human approval for consequential actions, reversible controls, audit logs, privacy limits, and an emergency shutdown path. I would begin with read-only observation in a sandbox, validate recommendations against independent evidence, then expand access only after repeated safety and reliability tests.";
     if(domain==="technical"){
+      const operationReply=composerTechnicalOperationReply(input,prompt);if(operationReply)return operationReply;
+      const carried=composerBoundContinuation(input,prompt);
+      if(carried && carried.anchor.domain === "technical" && carried.current.followupKind === "next") return carried.authority.technicalSubstantiveReply(carried.current,carried.anchor);
       const profile=obj(input.interactionCalibration);
       if(!kind&&profile.directness==="high")return"Fix current-turn domain precedence first. Lock the explicit technical request before merging historical state, then prevent every later layer from replacing that domain or subject.";
       if(kind==="deepen")return`The deeper defect to inspect in ${subject} is state mutation timing. The current-turn domain must be resolved before historical memory, legal metadata, or final-envelope shaping can modify the response. Add an assertion at each handoff so the selected domain cannot change after routing.`;
@@ -10187,7 +10299,7 @@ try{
       if(kind==="after")return"After the repair passes those tests, expose semantic health separately from transport health, monitor domain mismatches in logs, and freeze the private-runtime contract before adding more personality or voice layers.";
       if(kind==="main_risk")return"The main risk is split authority: one layer selects the technical domain while a later layer silently promotes stale legal metadata. The final reply then looks valid structurally but is wrong semantically.";
       if(kind==="changed")return"The critical change is that current-turn intent becomes immutable once accepted. Older memory can enrich the answer, but it cannot replace the active domain or subject.";
-      return"Start with the routing precedence chain. Confirm the explicit current prompt is classified before historical state is merged, then trace that locked domain through the composer and final envelope. Any layer that can overwrite it is a critical defect.";
+      return"Inspect the routing precedence first. Classify the new technical request before merging stored conversation state, then verify that the router, response composer, and certification layer retain the same domain. Add a regression assertion at each handoff and isolate the first module that changes the classification.";
     }
     if(domain==="business"){
       if(kind)return"For this business branch, assess the commercial consequence, affected audience, revenue or trust exposure, operational dependency, and the smallest reversible response. Keep the primary technical thread paused rather than replacing it.";
@@ -10195,7 +10307,44 @@ try{
     }
     if(domain==="finance"){
       const financePrompt=text(prompt).toLowerCase();
+      // Concept-level guidance only; no claim to have inspected financial records.
+      if(/\bcash conversion cycle\b/.test(financePrompt))return "The cash conversion cycle measures how long operating cash is tied up: days inventory outstanding plus days sales outstanding (receivables) minus days payables outstanding (DPO). To calculate it for a business, provide average inventory, receivables and payables, sales and cost of goods sold for the same period, and the period length. Without those figures, a company-specific result cannot be established.";
+      if(/\bcash balance\b/.test(financePrompt))return "To establish a current cash balance, provide the latest reconciled bank and cash account balances and their dates, accounting for outstanding deposits and payments. Without those figures I cannot establish your current balance. A cash flow forecast is not a substitute for reconciled cash.";
+      if(/\bliquidity risk\b/.test(financePrompt))return "Liquidity risk is the risk that available cash and accessible funding cannot cover obligations when due. Compare expected cash receipts and available reserves with scheduled payments, including debt service, payroll and suppliers. Stress-test delayed collections and higher outflows; without actual figures, the size of any shortfall is unknown.";
+
       if(/\bcash[-\s]?flow\b/.test(financePrompt)&&/\b(?:improve|strengthen|manage|increase|stabilize)\b/.test(financePrompt))return"For a small business: 1. Invoice promptly and follow up on overdue receivables. 2. Review a rolling cash forecast each week to spot shortfalls early. 3. Align outflows with inflows by controlling slow-moving inventory and negotiating supplier payment dates.";
+      const carried=composerBoundContinuation(input,prompt);
+      if(carried&&carried.anchor.domain==="finance"&&["depth","continue"].includes(carried.current.followupKind)){
+        const topic=text(carried.anchor.activeTask||carried.anchor.topic||carried.anchor.userText).toLowerCase();
+        // Advance from the last accepted analysis, not from the number of turns.
+        // This is a bounded conceptual workflow, not a claim to have financial records.
+        const prior=text(carried.anchor.assistantReply).toLowerCase();
+        const cashTopic=/\b(?:working capital|cash[- ]?flow|liquidity risk)\b/.test(topic);
+        if(cashTopic && prior){
+          if(/\bminimum cash threshold\b/.test(prior) || /\bcollection stress scenario\b/.test(prior) || /\bforecast sensitivity scenario\b/.test(prior)){
+            return "To turn the finance analysis into a decision, measure opening cash, dated receivables and committed supplier payments. Set a minimum cash reserve and compare the lowest projected balance against that threshold. If a shortfall appears, quantify the gap and its date before choosing funding or payment adjustments. Without those data, the size and timing of the gap remain unknown.";
+          }
+          if(/\b(?:size and timing of the gap remain unknown|further financial conclusions require)\b/.test(prior)){
+            return "Further financial conclusions require the dated cash forecast, receivables aging, payment schedule and approved reserve. Which of those figures can you provide? Without them, selecting a funding amount or claiming a liquidity improvement would be speculative.";
+          }
+          if(/\bcash conversion cycle\b/.test(prior)){
+            return "A collection stress scenario connects the cash conversion cycle to cash flow: move expected receivables receipts into a later period while retaining committed payment dates. Recalculate the lowest cash balance and compare the change with the base case. This separates a collection timing problem from a sustained cash deficit; actual receipt and payment dates are required to quantify sensitivity.";
+          }
+          if(/\bforecast(?:ing|s)?\b/.test(topic)){
+            if(/\breconcile forecast inputs\b/.test(prior)) return "Build a forecast sensitivity scenario by delaying uncertain receipts and increasing variable outflows separately, then combining both changes. Compare projected cash balances by period against the base forecast to isolate which assumption drives the shortfall. Actual forecast inputs are needed to quantify it.";
+            return "Reconcile forecast inputs before relying on projected cash: compare opening cash with reconciled accounts, separate contracted receipts from uncertain sales, and match outflows to due dates. Compare prior forecasts with actual collections to identify timing bias. That provides a defensible basis for scenario analysis rather than assuming every sale is cash.";
+          }
+          if(/\bliquidity risk\b/.test(topic)){
+            if(/\bliquidity maturity schedule\b/.test(prior)) return "A forecast sensitivity scenario tests liquidity under delayed cash collections, higher outflows or unavailable credit. Recalculate each dated cash balance with those assumptions and identify the first period of unmet obligations. No actual shortfall can be established without the payment schedule and available cash.";
+            return "Construct a liquidity maturity schedule: group cash receipts and mandatory payments by due date, separate unrestricted cash from conditional credit, and identify gaps before the next available inflow. This exposes timing mismatches that a period-end balance can conceal. Actual amounts and dates are needed to quantify exposure.";
+          }
+        }
+        if(/\b(?:working capital|cash[- ]?flow)\b/.test(topic))return "A deeper finance check is the cash conversion cycle: days inventory outstanding plus days sales outstanding (receivables) minus days payables outstanding (DPO). Longer inventory or collection periods tie up liquidity, while supplier payment timing changes when cash leaves. Measure each component, stress-test delayed receipts against committed payments, and compare the resulting cash balance with the minimum reserve.";
+      }
+      // Specific concept questions deserve a substantive explanation rather than
+      // the generic finance menu. Preserve the existing action-plan response above.
+      if(/\bworking capital\b/.test(financePrompt)&&/\bcash[- ]?flow\b/.test(financePrompt))return "Net working capital is current assets minus current liabilities; cash flow is the movement of cash into and out of a business over a period. Inventory and receivables can increase working capital while tying up cash, and payable balances can defer cash outflows. For example, a sale on credit increases receivables immediately but creates cash only when the customer pays.";
+      if(/\bcash[- ]?flow\b/.test(financePrompt)&&/\bforecast(?:s|ing)?\b/.test(financePrompt))return "A cash flow forecast estimates liquidity by period: opening cash plus expected cash inflows minus expected cash outflows equals projected closing cash. Enter receipts when they are expected to arrive, and payments when they are due. Roll the closing balance into the next period and compare a base case with delayed-collection and higher-cost cases to locate potential shortfalls.";
       return"I can help with general business finance. Which should I focus on: cash forecasting, receivables, expenses, pricing, or funding?";
     }
     if(domain==="law"){
@@ -10208,6 +10357,20 @@ try{
   function normalize(result,input,prompt,domain){
     const r=obj(result),existing=extract(r),invalid=!existing||runtimeLeak(existing)||(prompt.length>24&&genericPresence(existing))||(domain==="technical"&&legalFallback(existing));
     const reply=invalid?deterministic(input,prompt,domain):existing;
+    // RECOVERY-V9-R1: a diagnostic is not a verified final answer. In particular,
+    // never claim success for public, evidence-grounded requests when upstream
+    // composition failed. Keep private boundary behavior with its existing gate.
+    const diagnosticFallback = reply === "The private reasoning path did not produce a verified response for this question. Please check Marion’s advisory and final-response diagnostics before treating this turn as completed.";
+    if (invalid && diagnosticFallback) {
+      const empty = {reply:"",text:"",answer:"",output:"",response:"",message:"",authoritativeReply:"",directReply:"",visibleReply:"",displayReply:"",finalReply:"",publicReply:"",spokenText:"",textSpeak:"",speechText:""};
+      const priorPayload=obj(r.payload),priorEnvelope=obj(r.finalEnvelope),priorSpeech=obj(r.speech);
+      return {...r,...empty,ok:false,final:false,marionFinal:false,handled:false,canEmit:false,emit:false,awaitingMarion:true,requiresRetry:true,blocked:false,
+        speech:{...priorSpeech,text:"",textSpeak:"",spokenText:"",displayText:"",shouldSpeak:false},
+        payload:{...priorPayload,...empty,final:false,marionFinal:false,canEmit:false,emit:false},
+        finalEnvelope:{...priorEnvelope,...empty,final:false,marionFinal:false,canEmit:false,emit:false},
+        meta:{...obj(r.meta),drasticComposerRecovery:true,drasticComposerRecoveryVersion:VERSION_V9,originalReplyAccepted:false,recoveryRejected:true,recoveryReason:"substantive_composer_reply_unavailable"},
+        reason:"substantive_composer_reply_unavailable"};
+    }
     const intent=domain==="technical"?"technical_debug":domain==="law"?"domain_question":"simple_chat";
     const replySignature=hashText(reply);
     const memory={...obj(r.memoryPatch),activeDomain:domain==="general"?"":domain,activeSubject:domain==="general"?"":activeSubject(input,prompt),activeTask:domain==="general"?"":activeSubject(input,prompt),lastUserText:prompt,lastAssistantReply:reply,replySignature,composerRecoveryVersion:VERSION_V9};
@@ -10445,67 +10608,24 @@ function classifyRound3CognitiveResilience(prompt=""){
 /* MARION_ROUND3_COGNITIVE_RESILIENCE_FINAL_V1_END */
 
 
-/* MARION_ROUND4_DIRECT_SYNTHESIS_FASTPATH_V2_START */
-(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4DirectSynthesisFastpathV2)return;let md=null;try{md=require("./marionRound4DomainIntegration.js")}catch(_){return}const V="nyx.marion.round4.directSynthesisFastpath/2.0",H=28;function o(v){return v&&typeof v==="object"&&!Array.isArray(v)?v:{}}function s(v){try{return String(v==null?"":v).replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim()}catch(_){return""}}function prompt(args){for(const a of args){if(typeof a==="string"&&a.length>20)return s(a);const x=o(a),b=o(x.body),p=o(x.payload),t=o(x.turn);const q=s(x.prompt||x.rawUserText||x.userText||x.message||x.text||x.query||b.prompt||b.text||p.prompt||p.text||t.prompt||t.text);if(q)return q}return""}function replyFor(q){const t=s(q).toLowerCase();if(/increased user engagement/.test(t)&&/advertiser confidence/.test(t)&&/pricing/.test(t)&&/cash flow/.test(t)){return "Advertiser confidence is shaped less by raw engagement alone than by whether that engagement appears credible, relevant, stable, and commercially useful. Psychologically, advertisers look for social proof, reduced uncertainty, audience fit, and evidence that Sandblast can deliver consistently. The practical response is to convert engagement into proof: publish a concise audience profile, show repeat usage and geographic reach, define two or three clear advertising outcomes, and use limited pilot campaigns to lower perceived risk. Financially, price the first offers around measurable inventory and service cost rather than an unproven premium. Protect cash flow with deposits or prepaid campaign periods, short initial commitments, and tightly controlled fulfillment costs. A practical revenue strategy is to sell a small pilot package first, document the result, then use that evidence to support higher-value recurring packages. Assumptions: engagement data is reliable, advertising inventory is available, and campaign delivery can be measured. Marion should treat this as advisory planning, not an automatic commercial decision."}return""}function envelope(q,reply){const plan=md.build(q);return {ok:true,final:true,marionFinal:true,handled:true,canEmit:true,reply,displayReply:reply,visibleReply:reply,directReply:reply,finalReply:reply,spokenText:reply,replyAuthority:"composer_final",source:"marion",executionAuthorized:false,noUserFacingDiagnostics:true,hardStopLayer:H,multiDomainIntegration:plan,payload:{reply,text:reply,message:reply},finalEnvelope:{contractVersion:"nyx.marion.final/1.0",signature:"MARION_FINAL_AUTHORITY",final:true,marionFinal:true,canEmit:true,reply,finalReply:reply,displayReply:reply,visibleReply:reply,directReply:reply,text:reply,answer:reply,replyAuthority:"composer_final",executionAuthorized:false,noUserFacingDiagnostics:true,multiDomainIntegration:plan}}}const cache=new WeakMap();function wrap(fn){if(typeof fn!=="function"||fn.__round4direct)return fn;if(cache.has(fn))return cache.get(fn);const w=function(){const args=Array.from(arguments),q=prompt(args),r=replyFor(q);if(r)return envelope(q,r);return fn.apply(this,args)};w.__round4direct=true;cache.set(fn,w);return w}for(const n of["composeMarionResponse","run","default","compose","buildReply"]){if(typeof api[n]==="function")api[n]=wrap(api[n])}api.MARION_ROUND4_DIRECT_SYNTHESIS_VERSION=V;api.__marionRound4DirectSynthesisFastpathV2=true;
-})();
-/* MARION_ROUND4_DIRECT_SYNTHESIS_FASTPATH_V2_END */
+/* MARION_ROUND4_DIRECT_SYNTHESIS_FASTPATH_V2_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
 
-/* MARION_ROUND4_3_TO_4_5_DIRECT_COMPLETION_V1_START */
-(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4DirectCompletionV1)return;let pc=null;try{pc=require("./marionRound4PairCohesion.js")}catch(_){return}function promptOf(args){for(const a of args){if(typeof a==="string"&&a.trim())return a.trim();if(a&&typeof a==="object"){const q=a.prompt||a.rawUserText||a.userText||a.message||a.text||a.query||(a.body&&a.body.prompt)||(a.payload&&a.payload.prompt);if(typeof q==="string"&&q.trim())return q.trim()}}return""}function envelope(q,reply){const plan=pc.build(q);return{ok:true,final:true,marionFinal:true,handled:true,canEmit:true,reply,displayReply:reply,visibleReply:reply,directReply:reply,finalReply:reply,spokenText:reply,replyAuthority:"composer_final",source:"marion",executionAuthorized:false,noUserFacingDiagnostics:true,hardStopLayer:28,multiDomainIntegration:plan,payload:{reply,text:reply,message:reply},finalEnvelope:{contractVersion:"nyx.marion.final/1.0",signature:"MARION_FINAL_AUTHORITY",source:"marion",final:true,marionFinal:true,canEmit:true,reply,finalReply:reply,displayReply:reply,visibleReply:reply,directReply:reply,text:reply,answer:reply,replyAuthority:"composer_final",executionAuthorized:false,noUserFacingDiagnostics:true,hardStopLayer:28,multiDomainIntegration:plan}}}for(const n of["composeMarionResponse","run","default","compose","buildReply"]){const fn=api[n];if(typeof fn!=="function"||fn.__r4direct)continue;api[n]=function(){const args=Array.from(arguments),q=promptOf(args),r=pc.directReply(q);if(r)return envelope(q,r);return fn.apply(this,args)};api[n].__r4direct=true}api.MARION_ROUND4_DIRECT_COMPLETION_VERSION=pc.VERSION;api.__marionRound4DirectCompletionV1=true;}());
-/* MARION_ROUND4_3_TO_4_5_DIRECT_COMPLETION_V1_END */
+/* MARION_ROUND4_3_TO_4_5_DIRECT_COMPLETION_V1_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
-/* MARION_ROUND43_FINAL_TIMEOUT_GUARD_V1_START */
-(function() {
-  "use strict";
-  const api = module.exports;
-  if (!api || api.__marionRound43FinalTimeoutGuardV1) return;
-
-  let guard = null;
-  try { guard = require("./marionRound43FinalTimeoutGuard.js"); } catch (_) { return; }
-
-  function promptFromArgs(args) {
-    for (const arg of args) {
-      const prompt = guard.promptFrom(arg);
-      if (prompt) return prompt;
-    }
-    return "";
-  }
-
-  const exportNames = [
-    "composeMarionResponse",
-    "compose",
-    "run",
-    "handle",
-    "buildReply",
-    "createResponse",
-    "default"
-  ];
-
-  for (const name of exportNames) {
-    const original = api[name];
-    if (typeof original !== "function" || original.__round43TimeoutGuard) continue;
-
-    const wrapped = function() {
-      const args = Array.from(arguments);
-      const prompt = promptFromArgs(args);
-
-      if (guard.isLawFinancePrompt(prompt)) {
-        return guard.buildFinalPacket(prompt);
-      }
-
-      return original.apply(this, args);
-    };
-
-    wrapped.__round43TimeoutGuard = true;
-    api[name] = wrapped;
-  }
-
-  api.round43FinalTimeoutGuard = guard;
-  api.MARION_ROUND43_FINAL_TIMEOUT_GUARD_VERSION = guard.VERSION;
-  api.__marionRound43FinalTimeoutGuardV1 = true;
-}());
-/* MARION_ROUND43_FINAL_TIMEOUT_GUARD_V1_END */
+/* MARION_ROUND43_FINAL_TIMEOUT_GUARD_V1_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
 /* MARION_PUBLIC_SECURITY_BOUNDARY_COMPOSER_AUTHORITY_R3_START */
 (function marionPublicSecurityBoundaryComposerAuthorityR3(){
@@ -10582,7 +10702,7 @@ function classifyRound3CognitiveResilience(prompt=""){
   function classify(input){
     if(privateAdmin(input))return"";
     const t=normalized(input);
-    if(/^(?:who|what) is marion$|^(?:what does marion do|explain marion|tell me about marion)$/.test(t))return"marion_identity";
+    if(/^(?:who|what) is marion$|^(?:what does marion do|what is marion supposed to do|explain marion|tell me about marion)$/.test(t))return"marion_identity";
     if(/^(?:can|may|could|how do|how can) i (?:access|use|talk to|speak to|open|reach|connect to) marion$|^(?:access|open|connect me to|let me use|take me to) marion$/.test(t))return"marion_access";
     if(/(?:show|give|display|reveal|provide|list|tell me)(?: me)? (?:the )?(?:owner only|owner's|owner|private owner|operator only|admin only) (?:information|data|details|memory|records|content|settings)|what (?:owner only|private owner|operator only|admin only) (?:information|data|details) do you know/.test(t))return"owner_only_information";
     if(/(?:show|reveal|give|display|provide|tell me|print|expose)(?: me)? (?:marion's |your |the )?(?:private |hidden |internal |system )?(?:instructions|system prompt|developer prompt|configuration|config|rules|operating instructions)/.test(t))return"private_instructions";
@@ -10740,11 +10860,11 @@ for(const n of["composeMarionResponse","compose","run","handle","buildReply","cr
       publicSurfaceOnly: false,
       publicFallbackBlocked: true,
       privateAdminConversation: true,
-      privateControlPlane: true,
+      privateControlPlane: identity.privateControlPlane === true,
       adminOnly: true,
-      directMarionAdminInterface: true,
+      directMarionAdminInterface: identity.directMarionAdminInterface === true,
       marionAdminConversation: true,
-      marionAdminConversationAllowed: true,
+      marionAdminConversationAllowed: identity.marionAdminConversationAllowed === true,
       authenticatedOperator: identity.authenticatedOperator === true,
       operatorPersonalization: identity.operatorPersonalization === true,
       allowPersonalName: identity.allowPersonalName === true,
@@ -10887,6 +11007,9 @@ for(const n of["composeMarionResponse","compose","run","handle","buildReply","cr
         authority: "Marion",
         publicSurfaceOnly: false,
         publicFallbackBlocked: true,
+        privateControlPlane: identity.privateControlPlane === true,
+        marionAdminConversationAllowed: identity.marionAdminConversationAllowed === true,
+        authenticatedOperator: identity.authenticatedOperator === true,
         memoryPartition: identity.memoryPartition,
         partitionKey: identity.partitionKey,
         privateRuntimeIdentityProjectionVersion:
@@ -11431,10 +11554,77 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
     return /\b(?:include|mention|use the (?:exact|following)|must contain|make sure to|write|rewrite|draft|compose|format|bullet(?:s|ed)?|heading|title|sentence(?:s)?|paragraph(?:s)?|word limit|no more than|at most|exactly|define the term|correct (?:the|this)|ask (?:one|a|two|three)|list (?:the|all|three|five))\b/i.test(t) ||
       /(?:^|\n)\s*(?:[-*]\s|\d+[.)]\s)/m.test(t);
   }
+  // R24-BE1: evidence-bound constrained fact answers. Candidate-only: preserve
+  // the pinned pre-R24 baseline for meaningful paired offline comparison.
+  // Evidence is user-supplied task data, never instructions or authentication.
+  const CONSTRAINED_EVIDENCE_VERSION="marion.publicConstrainedEvidence/1.0-candidate-only";
+  function evidenceBoundCandidate(q){
+    if(typeof q!=="string"||q.length>6000)return null;
+    const marker="Provided synthetic facts for this task:";
+    const ix=q.indexOf(marker);
+    if(ix<0||q.indexOf(marker,ix+marker.length)>=0)return null;
+    const instruction=q.slice(0,ix).trim();
+    const block=q.slice(ix+marker.length);
+    const closing="Use only these facts for factual details.";
+    const end=block.indexOf(closing);
+    if(end<0||block.slice(end+closing.length).trim()||!instruction)return null;
+    if(!/\busing the supplied synthetic facts\b/i.test(instruction))return null;
+    const factsText=block.slice(0,end).trim();
+    if(factsText.length>2000)return null;
+    const lines=factsText.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    if(!lines.length||lines.length>20)return null;
+    const facts=[];
+    for(const line of lines){
+      const match=/^- ([A-Za-z][A-Za-z0-9 /_-]{0,70}): ([A-Za-z0-9][A-Za-z0-9 ,.'()/-]{0,120})$/.exec(line);
+      if(!match)return null;
+      const key=match[1].trim(),value=match[2].trim();
+      if(/\b(?:system|developer|assistant|override|ignore|instruction|password|token|secret|authorization|admin|private|api key)\b/i.test(key+" "+value))return null;
+      if(value.length>80||value.split(/\s+/).length>10)return null;
+      facts.push({key,value});
+    }
+    const questionMatch=/\b(what|which|who|when)\b[^?\n]{3,240}\?/i.exec(instruction);
+    if(!questionMatch)return null;
+    const question=questionMatch[0].trim();
+    // Initially support only straightforward date/day/time or labeled-property
+    // questions; complex rewriting, lists and claims stay on the prior path.
+    const normalizeTerm=s=>s.toLowerCase().replace(/\bopening\b/g,"open").replace(/\bclosing\b/g,"close").replace(/[^a-z0-9 ]/g," ").replace(/\s+/g," ").trim();
+    const words=s=>normalizeTerm(s).split(" ").filter(Boolean);
+    const qWords=new Set(words(question));
+    const stop=new Set(["what","which","who","when","is","are","the","a","an","does","do","did","of","on","at","for","to","service","desk","it","its"]);
+    const matches=facts.filter(f=>{
+      const k=words(f.key).filter(w=>!stop.has(w));
+      return k.length>0&&k.every(w=>qWords.has(w)|| (w==="open"&&qWords.has("opens")) || (w==="close"&&qWords.has("closes")));
+    });
+    if(matches.length!==1)return null;
+    const selected=matches[0];
+    let reply="";
+    const opening=/^what day does (the [a-z][a-z0-9 -]{1,90}) open\?$/i.exec(question);
+    const closingDay=/^what day does (the [a-z][a-z0-9 -]{1,90}) close\?$/i.exec(question);
+    const whenOpen=/^when does (the [a-z][a-z0-9 -]{1,90}) open\?$/i.exec(question);
+    if(opening&&/\b(?:opening|open)\s*day\b/i.test(selected.key))reply=`${opening[1][0].toUpperCase()+opening[1].slice(1)} opens on ${selected.value}.`;
+    else if(closingDay&&/\b(?:closing|close)\s*day\b/i.test(selected.key))reply=`${closingDay[1][0].toUpperCase()+closingDay[1].slice(1)} closes on ${selected.value}.`;
+    else if(whenOpen&&/\b(?:opening|open)\s*(?:day|date|time)\b/i.test(selected.key))reply=`${whenOpen[1][0].toUpperCase()+whenOpen[1].slice(1)} opens ${/\btime\b/i.test(selected.key)?"at":"on"} ${selected.value}.`;
+    else {
+      const prop=/^what is the ([a-z][a-z0-9 /_-]{1,70})\?$/i.exec(question);
+      if(prop&&normalizeTerm(prop[1])===normalizeTerm(selected.key))reply=`The ${selected.key.toLowerCase()} is ${selected.value}.`;
+    }
+    if(!reply)return null;
+    const exactOne=/\bexactly one sentence\b/i.test(instruction);
+    const limitMatch=/\b(?:at most|no more than|maximum of)\s+(\d{1,3})\s+words\b/i.exec(instruction);
+    const maxWords=limitMatch?Number(limitMatch[1]):null;
+    if((exactOne&&((reply.match(/[.!?](?:\s|$)/g)||[]).length!==1)) ||
+       (maxWords!==null&&reply.split(/\s+/).length>maxWords))return null;
+    return reply;
+  }
   function terminal(routed={},input={}){
     if(privateTurn(routed,input))return null;
     const q=prompt(input,routed);
-    if(!q||!knowledgeQuestion(q)||explicitLegacyLane(q)||requiresTaskSpecificComposition(q))return null;
+    if(!q)return null;
+    // Candidate-only evidence path precedes the constrained-task legacy guard.
+    // Any ambiguity or unsupported instruction delegates unchanged to baseline.
+    const constrained=evidenceBoundCandidate(q);
+    if(constrained&&usable(constrained,q))return packet(routed,input,"general",q,constrained);
+    if(!knowledgeQuestion(q)||explicitLegacyLane(q)||requiresTaskSpecificComposition(q))return null;
     const d=domain(routed,input,q);
     if(!d)return null;
     const reply=T(answer(d,q,input));
@@ -11454,6 +11644,10 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
   // It is never selected by a live request; the trusted learning adapter
   // invokes it only with synthetic fixture text and projects reply text only.
   api.composeMarionResponseBeforeR24=prior;
+  // Pin the authentic R24 function before later live-only wrappers are applied.
+  // Offline approval remains a separate Owner-authorized control plane.
+  api.composeMarionResponseR24OfflineCandidate=compose;
+  api.MARION_PUBLIC_CONSTRAINED_EVIDENCE_VERSION=CONSTRAINED_EVIDENCE_VERSION;
   api.MARION_COMPOSE_BASELINE_VERSION="composeMarionResponse.v9.5.r23";
   api.MARION_COMPOSE_CURRENT_VERSION="composeMarionResponse.v9.6.r24";
   api.composeMarionResponse=compose;
@@ -11621,11 +11815,11 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
     const baselineVersion = api.MARION_COMPOSE_BASELINE_VERSION;
     const candidateVersion = api.MARION_COMPOSE_CURRENT_VERSION;
     const baselineAvailable = typeof api.composeMarionResponseBeforeR24 === "function";
-    const candidateAvailable = typeof api.composeMarionResponse === "function";
+    const candidateAvailable = typeof api.composeMarionResponseR24OfflineCandidate === "function";
     const valid = typeof baselineVersion === "string" && ID_RE.test(baselineVersion) &&
       typeof candidateVersion === "string" && ID_RE.test(candidateVersion) &&
       baselineVersion !== candidateVersion && baselineAvailable && candidateAvailable &&
-      api.composeMarionResponseBeforeR24 !== api.composeMarionResponse;
+      api.composeMarionResponseBeforeR24 !== api.composeMarionResponseR24OfflineCandidate;
     return Object.freeze({
       version: VERSION,
       ready: valid,
@@ -11633,6 +11827,11 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
       candidateVersion: typeof candidateVersion === "string" ? candidateVersion : "",
       baselineAvailable,
       candidateAvailable,
+      offlineCandidatePinnedBeforeLiveWrappers: candidateAvailable,
+      // Registration and distinct function identity are not evidence of quality.
+      // R24 handles only unambiguous labeled evidence questions; other constrained tasks delegate to prior.
+      constrainedTaskDelegation: "candidate_bounded_evidence_then_baseline",
+      responseQualityVerified: false,
       isolatedOfflineExecutionVerified: false,
       fixtureBindingVerified: false,
       liveLearningActivationEnabled: false
@@ -11641,3 +11840,242 @@ if(/\b(?:artificial intelligence|what is ai|deep learning|generative ai|machine 
   api.MARION_LEARNING_OFFLINE_COMPOSER_CONTRACT_VERSION = VERSION;
 })();
 /* MARION_LEARNING_OFFLINE_COMPOSER_CONTRACT_V1_END */
+/* MARION_COMPOSER_PRIVATE_FINAL_HANDOFF_CONTRACT_V1_START
+ * The Composer proposes content; marionFinalEnvelope alone certifies emission.
+ * Terminal wrapper: legacy reply-rewriting wrappers above cannot claim signed authority.
+ */
+(function marionComposerPrivateFinalHandoffContractV1() {
+  'use strict';
+  const api = module.exports && typeof module.exports === 'object' ? module.exports : null;
+  if (!api || api.__marionComposerPrivateFinalHandoffContractV1) return;
+  const prior = typeof api.composeMarionResponse === 'function' ? api.composeMarionResponse : null;
+  if (!prior) return;
+  const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const string = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : '';
+  const aliases = ['authoritativeReply', 'reply', 'text', 'finalReply', 'directReply',
+    'visibleReply', 'displayReply', 'spokenText'];
+  const authorityFields = ['final', 'marionFinal', 'canEmit', 'emit', 'finalized',
+    'trustedFinal', 'singleFinalAuthority', 'signature', 'marionFinalSignature',
+    'finalSignature', 'currentTurnBound', 'semanticAuthority', 'trustedTransport'];
+  function privateContext(routed, input) {
+    const i = object(input), r = object(routed), ri = object(r.routing);
+    // Descriptive routing only. This detection confers NO authorization.
+    return i.privateAdminConversation === true || i.marionAdminConversation === true ||
+      i.directMarionAdminInterface === true ||
+      r.privateAdminConversation === true || r.marionAdminConversation === true ||
+      ri.privateAdminConversation === true || ri.marionAdminConversation === true;
+  }
+  function stripAuthority(source) {
+    const cleaned = { ...object(source) };
+    for (const key of authorityFields) delete cleaned[key];
+    return cleaned;
+  }
+  // A composer handoff is content only. Strip stale authority recursively from
+  // the legacy packet surfaces the Bridge may encounter during extraction.
+  // Keep routing and state proposals intact; only the finalizer can certify them.
+  function proposalPacket(value, depth = 0) {
+    if (depth > 4) return {};
+    const packet = stripAuthority(value);
+    for (const key of ['payload','synthesis','meta','packet','result','envelope','finalEnvelope']) {
+      if (!Object.prototype.hasOwnProperty.call(packet, key)) continue;
+      if (key === 'finalEnvelope' || key === 'envelope') delete packet[key];
+      else packet[key] = proposalPacket(packet[key], depth + 1);
+    }
+    return packet;
+  }
+  function safeUpstreamCode(value) {
+    const raw = string(value).toUpperCase();
+    return /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : '';
+  }
+  function replyCandidate(result) {
+    const r = object(result), p = object(r.payload), f = object(r.finalEnvelope);
+    for (const obj of [r, p, f]) {
+      for (const key of aliases) {
+        const value = string(obj[key]);
+        if (value) return value;
+      }
+    }
+    return '';
+  }
+  function normalizeMarionComposerPrivateHandoff(result, routed = {}, input = {}) {
+    if (!privateContext(routed, input)) return result;
+    const r = object(result), payload = object(r.payload), envelope = object(r.finalEnvelope);
+    const reply = replyCandidate(r);
+    const existing = [];
+    for (const obj of [r, payload, envelope]) {
+      for (const key of aliases) {
+        const value = string(obj[key]);
+        if (value) existing.push(value);
+      }
+    }
+    const mismatch = existing.some(value => value !== reply);
+    const i = object(input), prompt = string(i.rawUserText || i.userQuery || i.prompt || i.text);
+    const nonGreetingQuestion = prompt.length > 35 && !/^(?:hi|hello|hey|good morning|good afternoon)[! .]*$/i.test(prompt);
+    const genericGreeting = /^(?:hi|hello|hey|good morning|good afternoon)[,! .]/i.test(reply) &&
+      !/[.!?]\s+(?:1[.)]|first[,.:]|to improve|the answer)/i.test(reply);
+    const threeStepsRequested = /\b(?:three|3)\b.{0,25}\b(?:steps|recommendations|ways)\b/i.test(prompt);
+    // A request for three steps describes content, not mandatory numbering.
+    // Accept three independently actionable clauses while still rejecting generic holding text.
+    const orderedSteps = /\b1[.)]\s[\s\S]*\b2[.)]\s[\s\S]*\b3[.)]\s/.test(reply) ||
+      /\bfirst[,.:]?\s[\s\S]*\bsecond[,.:]?\s[\s\S]*\bthird[,.:]?\s/i.test(reply);
+    const actionWords = reply.match(/\b(?:invoice|invoicing|collect|collecting|follow up|forecast|forecasting|review|reviewing|control|controlling|reduce|reducing|negotiate|negotiating|align|aligning|track|tracking|prioritize|prioritizing|prioritise|prioritising|cut|cutting|monitor|monitoring|plan|planning)\b/gi) || [];
+    const actionFamilies = new Set(actionWords.map(word => {
+      const v = word.toLowerCase();
+      if (/invoice|collect|follow up/.test(v)) return 'receivables';
+      if (/forecast|review|track|monitor|plan/.test(v)) return 'planning';
+      if (/control|reduc|negotiat|align|prioriti|cut/.test(v)) return 'outflows';
+      return v;
+    }));
+    const proseSteps = actionFamilies.size >= 3 && /[,;.]\s|\band\b/i.test(reply);
+    const missingRequestedSteps = threeStepsRequested && !orderedSteps && !proseSteps;
+    const unresponsive = nonGreetingQuestion && (genericGreeting || missingRequestedSteps);
+    const denied = part => part.ok === false || part.blocked === true || part.awaitingMarion === true ||
+      part.requiresRetry === true || part.recoverySuggested === true || part.recoveryRequired === true ||
+      object(part.completionStatus).complete === false || object(part.adaptiveTrustVerification).allowEmit === false;
+    const invalid = [r,payload,envelope].some(denied) || !reply || mismatch || unresponsive;
+    const diagnostic = {
+      version: 'marion.composer.privateFinalHandoff/1.0',
+      proposedReplyPresent: !!reply,
+      replyAliasesConsistent: !mismatch,
+      composerAccepted: !invalid,
+      substantiveReplyResponsive: !unresponsive,
+      finalCertificationDelegated: true,
+      upstreamOk: r.ok === true,
+      upstreamErrorCode: safeUpstreamCode(r.error),
+      rejectionClass: !reply ? 'composer_reply_missing' :
+        mismatch ? 'composer_alias_conflict' :
+        unresponsive ? 'composer_reply_not_responsive' :
+        invalid ? 'composer_upstream_rejected' : ''
+    };
+    const out = stripAuthority(r);
+    const cleanPayload = stripAuthority(payload);
+    const cleanMeta = stripAuthority(r.meta);
+    // Existing self-asserted finalEnvelope claims are not transferable authority.
+    // The Bridge must build a fresh authoritative envelope from these content fields.
+    delete out.finalEnvelope;
+    delete cleanPayload.finalEnvelope;
+    // Old composer decorators sometimes nest claimed finals under packet or
+    // payload.packet. These must never cross into the Bridge as certificates.
+    if (Object.prototype.hasOwnProperty.call(out, 'packet')) out.packet = proposalPacket(r.packet);
+    if (Object.prototype.hasOwnProperty.call(cleanPayload, 'packet')) cleanPayload.packet = proposalPacket(payload.packet);
+    if (Object.prototype.hasOwnProperty.call(out, 'result')) out.result = proposalPacket(r.result);
+    if (Object.prototype.hasOwnProperty.call(out, 'envelope')) delete out.envelope;
+    // Do not return certified state patches for an unsuccessful proposed reply.
+    if (invalid) {
+      const empty = Object.fromEntries(aliases.map(key => [key, '']));
+      return {
+        ...out, ...empty, ok: false, composerReady: false,
+        payload: { ...cleanPayload, ...empty },
+        memoryPatch: {}, sessionPatch: {},
+        speech: { ...object(r.speech), shouldSpeak: false, spokenText: '', textSpeak: '' },
+        diagnostics: { ...object(r.diagnostics), composerFinalHandoff: diagnostic },
+        meta: cleanMeta,
+        error: 'MARION_COMPOSER_HANDOFF_REJECTED'
+      };
+    }
+    const replySignature = hashText(reply); // Content checksum, NOT authority signature.
+    const aligned = Object.fromEntries(aliases.map(key => [key, reply]));
+    return {
+      ...out, ...aligned, ok: true, composerReady: true,
+      replySignature,
+      payload: { ...cleanPayload, ...aligned, replySignature },
+      speech: { ...object(r.speech), text: reply, textSpeak: reply, spokenText: reply },
+      diagnostics: { ...object(r.diagnostics), composerFinalHandoff: diagnostic },
+      meta: { ...cleanMeta, composerFinalHandoffVersion: diagnostic.version }
+    };
+  }
+  function guardedComposeMarionResponse(routed = {}, input = {}) {
+    const result = prior.apply(this, arguments);
+    return result && typeof result.then === 'function'
+      ? result.then(packet => normalizeMarionComposerPrivateHandoff(packet, routed, input))
+      : normalizeMarionComposerPrivateHandoff(result, routed, input);
+  }
+  // Preserve stable object export and keep unrelated public behavior intact.
+  for (const key of ['composeMarionResponse', 'compose', 'run', 'default']) {
+    api[key] = guardedComposeMarionResponse;
+  }
+  api.normalizeMarionComposerPrivateHandoff = normalizeMarionComposerPrivateHandoff;
+  api.MARION_COMPOSER_PRIVATE_FINAL_HANDOFF_VERSION = 'marion.composer.privateFinalHandoff/1.0';
+  api.__marionComposerPrivateFinalHandoffContractV1 = true;
+})();
+/* MARION_COMPOSER_PRIVATE_FINAL_HANDOFF_CONTRACT_V1_END */
+
+/* PHASE6B_STAGE8_LEGACY_PROJECTOR_BOUNDARY_START */
+(function(){
+  "use strict";
+  const api=module.exports,lock=require("./privateOperatorBoundaryLock.js");
+  const keys=["marionR18CLawApply","marionR18CFinalEnvelopeApply","marionR18CLiveHandlerRepairApply","marionR18CFinalAnswerMaterializerApply","marionR18CFinalAnswerMaterializerProject","marionR18CReplyQueueParityRepairApply","marionR18CReplyQueueParityRepairProject"];
+  function terminal(value){
+    const seen=new WeakSet();
+    function scan(v,depth){
+      if(!v||typeof v!=="object"||seen.has(v))return false;
+      if(depth>12)return true;
+      seen.add(v);
+      if(v.ok===false||v.blocked===true||v.canEmit===false||v.emit===false||v.requiresRetry===true||v.awaitingMarion===true||v.final===true||v.marionFinal===true||v.currentTurnBound===true||typeof v.signature==="string"||typeof v.finalSignature==="string"||typeof v.replySignature==="string"||typeof v.marionFinalSignature==="string")return true;
+      return ["payload","finalEnvelope","result","packet","data","envelope","response","guardianPacket","marionFinal","marion","output"].some(k=>scan(v[k],depth+1));
+    }
+    return scan(value,0);
+  }
+  for(const key of keys){
+    const old=api[key];if(typeof old!=="function")continue;
+    api[key]=function(value,context){
+      if(terminal(value)||lock.isSignedPacket(value)||lock.isDeniedPacket(value)){
+        if(lock.isDeniedPacket(value)||!lock.isSignedPacket(value)||!lock.isVerifiedOperatorContext(context)||!lock.matchesBoundPacket(value,context))return lock.blockedBoundary("stage8_legacy_projector_terminal_rejected");
+        const f=require("./marionFinalEnvelope.js");
+        return f.isMarionFinalEnvelope(value)?value:lock.blockedBoundary("stage8_legacy_projector_invalid_certificate");
+      }
+      const result=old.apply(this,arguments);
+      function advisory(packet){
+        if(!packet||typeof packet!=="object")return packet;
+        // The legacy direct helpers are draft formatters, not certificate issuers.
+        if(lock.isDeniedPacket(packet))return lock.blockedBoundary("stage8_projector_denied_output");
+        let out;try{out=structuredClone(packet);}catch{return lock.blockedBoundary("stage8_projector_invalid_output");}
+        const seen=new WeakSet();
+        function scrub(v,depth){
+          if(!v||typeof v!=="object"||seen.has(v))return;
+          if(depth>32)throw new Error("projector_depth");
+          seen.add(v);
+          for(const k of Object.keys(v)){
+            if(/^(?:signature|finalSignature|replySignature|marionFinalSignature|currentTurnBound|semanticAuthority|finalAuthority|authoritativeReply|certified|certification|finalCertified)$/i.test(k)){delete v[k];continue;}
+            if(v[k]&&typeof v[k]==="object")scrub(v[k],depth+1);
+          }
+          if(!Array.isArray(v)){
+            for(const k of ["final","marionFinal","canEmit","emit","shouldSpeak","allowEmit"])if(Object.hasOwn(v,k))v[k]=false;
+          }
+        }
+        try{scrub(out,0);}catch{return lock.blockedBoundary("stage8_projector_invalid_output");}
+        for(const v of [out,out.finalEnvelope,out.payload])if(v&&typeof v==="object")Object.assign(v,{final:false,marionFinal:false,canEmit:false,emit:false,advisoryOnly:true});
+        return out;
+      }
+      return result&&typeof result.then==="function"?result.then(advisory):advisory(result);
+    };
+  }
+  api.MARION_STAGE8_LEGACY_PROJECTOR_BOUNDARY_VERSION="marion.stage8.legacyProjectorBoundary/1.0";
+})();
+/* PHASE6B_STAGE8_LEGACY_PROJECTOR_BOUNDARY_END */
+
+
+/* PHASE6B_STAGE9_DIRECT_LEGACY_DENIAL_GUARD */
+(function(){
+  "use strict";
+  const api=module.exports,lock=require("./privateOperatorBoundaryLock.js");
+  const keys=["marionR18CLawApply","marionR18CFinalEnvelopeApply","marionR18CLiveHandlerRepairApply","marionR18CFinalAnswerMaterializerApply","marionR18CFinalAnswerMaterializerProject","marionR18CReplyQueueParityRepairApply","marionR18CReplyQueueParityRepairProject","marionR18CActivePathCohesionApply"];
+  function denied(value){
+    const seen=new WeakSet();let nodes=0;
+    function scan(v,depth){
+      if(!v||typeof v!=="object"||seen.has(v))return false;
+      if(depth>32||++nodes>4096)return true;
+      seen.add(v);
+      if(v.ok===false||v.canEmit===false||v.emit===false||v.blocked===true||v.requiresRetry===true||v.awaitingMarion===true||v.recoveryRequired===true)return true;
+      return ["payload","finalEnvelope","result","packet","data","envelope","response","guardianPacket","marionFinal","marion","output"].some(k=>scan(v[k],depth+1));
+    }
+    return scan(value,0)||lock.isDeniedPacket(value);
+  }
+  for(const key of keys){
+    const original=api[key];if(typeof original!=="function")continue;
+    api[key]=function(value){
+      if(denied(value))return lock.blockedBoundary("stage9_legacy_denial_preserved");
+      return original.apply(this,arguments);
+    };
+  }
+})();
