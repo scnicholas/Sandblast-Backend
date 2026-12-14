@@ -91,6 +91,18 @@ const SIX_KNOWLEDGE_DOMAINS = Object.freeze(["psychology", "english", "ai", "cyb
 const MAX_STRING_LENGTH = 12000;
 const MAX_DEPTH = 7;
 const MAX_ARRAY = 80;
+// Request-local observability only. Never emit actual session/turn IDs, replies,
+// signatures, credentials or raw exceptions. No effect on finality or trust.
+const marionSessionTraceStorage = new (require("node:async_hooks").AsyncLocalStorage)();
+function marionTraceSessionBinding(stage,value,isInput=false){
+  const ctx=marionSessionTraceStorage.getStore();if(!ctx||ctx.steps.length>=40)return value;
+  const v=safeObj(value), f=isInput?v:safeObj(v.finalEnvelope), m=safeObj(f.meta);
+  ctx.steps.push({stage,sessionPresent:typeof f.sessionId==="string"&&!!f.sessionId,
+    sessionMatches:f.sessionId===ctx.sessionId,outerSessionMatches:v.sessionId===ctx.sessionId,
+    turnMatches:(f.turnId||m.turnId)===ctx.turnId,final:f.final===true,
+    envelopePresent:isInput||!!v.finalEnvelope});
+  return value;
+}
 
 /* Stable CommonJS export identity for circular-safe loading. */
 const FINAL_ENVELOPE_EXPORTS = module.exports;
@@ -115,6 +127,14 @@ const FINAL_MARKERS = Object.freeze([
   ADAPTIVE_TRUST_VERIFICATION_VERSION
 ]);
 
+// Legacy reply/personality materializers are draft shapers, not final authority.
+// Leave signed and explicitly denied packets untouched for terminal validation.
+function marionLegacyProjectionProtected(packet) {
+  if (!packet || typeof packet !== "object") return false;
+  const p = safeObj(packet), e = safeObj(p.finalEnvelope);
+  return [p,e].some(v => v.signature === FINAL_SIGNATURE || v.currentTurnBound === true ||
+    v.ok === false || v.blocked === true || v.requiresRetry === true || v.canEmit === false);
+}
 function safeStr(value) { return marionSafeCleanText(value); }
 function lower(value) { return safeStr(value).toLowerCase(); }
 function isObj(value) { return !!value && typeof value === "object" && !Array.isArray(value); }
@@ -133,7 +153,7 @@ function jsonSafeClone(value, maxDepth = MAX_DEPTH) {
     if (type === "boolean") return item;
     if (type === "bigint") return String(item);
     if (type === "function" || type === "symbol" || type === "undefined") return undefined;
-    if (item instanceof Date) return item.toISOString();
+    if (item instanceof Date) return Number.isFinite(item.getTime()) ? item.toISOString() : null;
     if (typeof Buffer !== "undefined" && Buffer.isBuffer(item)) return `[buffer:${item.length}]`;
     if (depth >= maxDepth) return "[truncated_depth]";
     if (stack.indexOf(item) !== -1) return "[circular]";
@@ -142,9 +162,12 @@ function jsonSafeClone(value, maxDepth = MAX_DEPTH) {
     if (isObj(item)) {
       const out = {};
       for (const key of Object.keys(item)) {
+        if (/^(?:__proto__|prototype|constructor)$/i.test(key)) continue;
         if (/^(socket|req|res|request|response|stream|connection)$/i.test(key)) continue;
         if (/(token|secret|password|cookie|authorization|api[_-]?key|x[-_]?sb|credential|private[_-]?key)/i.test(key)) { out[key] = "[redacted]"; continue; }
-        const v = walk(item[key], depth + 1, nextStack);
+        const descriptor = Object.getOwnPropertyDescriptor(item, key);
+        if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) continue;
+        const v = walk(descriptor.value, depth + 1, nextStack);
         if (v !== undefined) out[key] = v;
       }
       return out;
@@ -457,12 +480,66 @@ function buildCompletionStatus({ reply, resolvedEmotion, memoryPatch, diagnostic
 function isDirectMarionAdminEnvelope(input = {}) { const src = safeObj(input), voice = safeObj(src.voice), meta = safeObj(src.meta); const channel = lower(firstText(src.deliveryChannel, voice.deliveryChannel, meta.deliveryChannel, "")); const scope = lower(firstText(src.adminInterfaceScope, voice.adminInterfaceScope, meta.adminInterfaceScope, "")); return src.directMarionAdminInterface === true || voice.directMarionAdminInterface === true || meta.directMarionAdminInterface === true || src.marionAdminConversation === true || voice.marionAdminConversation === true || channel === "marion_admin_interface" || scope === "marion_admin_conversation"; }
 function buildAdminInterfaceTransport(input = {}) { const direct = isDirectMarionAdminEnvelope(input); const voice = safeObj(safeObj(input).voice); const allowed = direct && (safeObj(input).adminVoiceDeliveryAllowed === true || voice.adminVoiceDeliveryAllowed === true || safeObj(input).adminVoiceVerified === true || voice.adminVoiceVerified === true); return { directMarionAdminInterface: direct, marionAdminConversationAllowed: allowed, adminInterfaceScope: direct ? firstText(safeObj(input).adminInterfaceScope, voice.adminInterfaceScope, "marion_admin_conversation") : "", publicUsersCanAddressMarion: false, publicUserFacing: !direct, adminOnly: direct, authority: "Marion" }; }
 function buildEnvelopeCore({ reply, spokenText, routing, turnId, replySignature, marionFinalSignature, envelopeId, createdAt, stateStage }) { return { ok: !!reply, final: true, marionFinal: true, handled: true, source: SOURCE, signature: FINAL_SIGNATURE, marionFinalSignature, finalSignature: marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, envelopeId, createdAt, reply, text: reply, answer: reply, output: reply, response: reply, message: reply, spokenText, intent: routing.intent, domain: routing.domain, knowledgeDomain: routing.knowledgeDomain, stateStage, replySignature }; }
-function validateReplyContract(envelope = {}) { const e = safeObj(envelope), reasons = []; if (e.final !== true) reasons.push("final_flag_missing"); if (e.marionFinal !== true) reasons.push("marion_final_flag_missing"); if (e.handled !== true) reasons.push("handled_flag_missing"); if (e.source !== SOURCE) reasons.push("source_not_marion"); if (e.signature !== FINAL_SIGNATURE) reasons.push("signature_missing"); if (e.contractVersion !== CONTRACT_VERSION) reasons.push("contract_version_mismatch"); if (!safeStr(e.reply)) reasons.push("reply_missing"); if (!safeStr(e.replySignature)) reasons.push("reply_signature_missing"); if (!safeStr(e.marionFinalSignature || e.finalSignature)) reasons.push("marion_final_signature_missing"); if (e.requiresRetry === true || e.recoverySuggested === true) reasons.push("retry_marker_present"); if (!isActionableFinalReply(e.reply)) reasons.push("reply_not_actionable"); return { ok: reasons.length === 0, reasons }; }
+function validateReplyContract(envelope = {}) {
+  const e = safeObj(envelope);
+  const reasons = [];
+  const meta = safeObj(e.meta);
+  const completion = safeObj(e.completionStatus);
+  const trust = safeObj(e.adaptiveTrustVerification);
+  const reply = safeStr(e.reply);
+  const replySignature = safeStr(e.replySignature);
+  const finalSignature = safeStr(e.marionFinalSignature || e.finalSignature);
+  const turnId = safeStr(meta.turnId);
+  if (safeStr(e.turnId) && turnId && safeStr(e.turnId) !== turnId)
+    reasons.push("turn_id_alias_mismatch");
+  if (e.blocked === true || e.awaitingMarion === true)
+    reasons.push("envelope_blocked_or_awaiting");
+  if (e.ok !== true) reasons.push("envelope_not_ok");
+  if (e.final !== true) reasons.push("final_flag_missing");
+  if (e.marionFinal !== true) reasons.push("marion_final_flag_missing");
+  if (e.handled !== true) reasons.push("handled_flag_missing");
+  if (e.source !== SOURCE) reasons.push("source_not_marion");
+  if (e.signature !== FINAL_SIGNATURE) reasons.push("signature_missing");
+  if (e.contractVersion !== CONTRACT_VERSION) reasons.push("contract_version_mismatch");
+  if (!reply) reasons.push("reply_missing");
+  // An existing signed reply cannot be displayed through a different alias.
+  // Validate here as well as at the terminal boundary so callers using the
+  // validator directly receive an explicit, stable mismatch reason.
+  const signedReplyAliases = ["authoritativeReply", "text", "answer", "output",
+    "response", "message", "finalReply", "visibleReply", "displayReply",
+    "directReply", "publicReply"];
+  if (signedReplyAliases.some((key) => typeof e[key] === "string" &&
+      e[key].length > 0 && e[key] !== reply))
+    reasons.push("signed_reply_alias_mismatch");
+  if (e.canEmit === false) reasons.push("can_emit_blocked");
+  if (!replySignature) reasons.push("reply_signature_missing");
+  else if (replySignature !== hashText(reply)) reasons.push("reply_signature_mismatch");
+  if (!finalSignature) reasons.push("marion_final_signature_missing");
+  else if (!finalSignature.startsWith(MARION_FINAL_SIGNATURE_PREFIX + REQUIRED_CHAT_ENGINE_SIGNATURE + "::") ||
+    !finalSignature.endsWith("::" + turnId + "::" + replySignature)) {
+    reasons.push("marion_final_signature_inconsistent");
+  }
+  if (safeStr(e.marionFinalSignature) !== safeStr(e.finalSignature))
+    reasons.push("final_signature_alias_mismatch");
+  // Flags, hash, and plausible-looking signatures are not proof of this turn.
+  // The canonical builder supplies a bound turn ID in envelope metadata.
+  if (e.currentTurnBound !== true || e.semanticAuthority !== "marion" || !turnId)
+    reasons.push("current_turn_authority_missing");
+  if (e.requiresRetry === true || e.recoverySuggested === true)
+    reasons.push("retry_marker_present");
+  if (!isActionableFinalReply(reply)) reasons.push("reply_not_actionable");
+  if (completion.complete !== true || completion.requiresRetry === true || trust.allowEmit !== true)
+    reasons.push("completion_or_trust_blocked");
+  if (hasHardFailure(e.diagnostics, e.meta)) reasons.push("hard_failure_marker_present");
+  return { ok: reasons.length === 0, reasons };
+}
+
 function normalizeFinalTransport(envelope = {}) { const e = safeObj(envelope); const renderReady = e.final === true && e.marionFinal === true && isActionableFinalReply(e.reply) && e.requiresRetry !== true; return { transport: { jsonSafe: true, socketSafe: true, renderReady, emitOrder: "finalEnvelope:first,sessionPatch:afterFinal,diagnostics:last", reconnectSafe: true, shouldReconnect: false, deliveryTiming: "single_final_packet" }, ui: { renderReady, shouldReconnect: false, connectionState: "ready", awaitMore: false } }; }
 function sanitizeFinalEnvelope(envelope = {}) { return jsonSafeClone(envelope, MAX_DEPTH); }
 
 function createMarionFinalEnvelope(input = {}) {
   const src = safeObj(input);
+  marionTraceSessionBinding("canonical_core_input",src,true);
   const metaInput = compactObject(src.meta, 4, 80);
   const diagnostics = compactObject(src.diagnostics || metaInput.diagnostics || {}, 4, 80);
   const rawReply = extractReply(src);
@@ -473,14 +550,16 @@ function createMarionFinalEnvelope(input = {}) {
   const sessionPatch = normalizePatch(src.sessionPatch || src.memoryPatch);
   const resolvedEmotion = compactObject(extractResolvedEmotion(src), 5, 80);
   const emotionSummary = normalizeEmotionSummary(src.emotionSummary || safeObj(src.emotionRuntime).summary || {});
-  const replySignature = safeStr(src.replySignature || metaInput.replySignature || memoryPatch.replySignature || hashText(reply));
+  // The final authority signs the exact normalized reply actually emitted.
+  // A composer-supplied hash may describe an earlier, pre-normalized candidate.
+  const replySignature = hashText(reply);
   const turnId = safeStr(src.turnId || metaInput.turnId || memoryPatch.turnId || "");
   const spokenText = firstText(safeObj(src.speech).textSpeak, src.spokenText, reply);
   const stateStage = normalizeStateStage(src.stateStage || memoryPatch.stateStage || memoryPatch.stage || "final", "final");
   const envelopeId = makeId("marion_final");
   const createdAt = nowIso();
   const marionFinalSignature = buildFinalSignature({ reply, turnId, replySignature, bridgeVersion: metaInput.bridgeVersion || src.bridgeVersion, composerVersion: metaInput.composerVersion || src.composerVersion });
-  const initialValidation = validateFinalReply(reply, { diagnostics, meta: metaInput });
+  const initialValidation = validateFinalReply(reply, { diagnostics, meta: metaInput, prompt: extractPromptForEnvelopeSelection(src) });
   const adaptiveTrustVerification = buildAdaptiveTrustVerification({ reply, routing, domainConfidence: routing.domainConfidence, domainConcierge: routing.domainConcierge, responseShaping: routing.responseShaping, diagnostics, meta: metaInput, completionValidation: initialValidation });
   const ethicalGate = extractEthicalGate(src);
   const defensiveEscalation = extractDefensiveEscalation(src);
@@ -488,6 +567,7 @@ function createMarionFinalEnvelope(input = {}) {
   const ethicalCarryActive = !!(Object.keys(ethicalGate).length || Object.keys(defensiveEscalation).length || Object.keys(defensiveJustification).length);
   const completionStatus = buildCompletionStatus({ reply, resolvedEmotion, memoryPatch, diagnostics, meta: metaInput, adaptiveTrustVerification });
   const core = buildEnvelopeCore({ reply, spokenText, routing, turnId, replySignature, marionFinalSignature, envelopeId, createdAt, stateStage });
+  core.canEmit = completionStatus.complete === true && adaptiveTrustVerification.allowEmit === true && src.currentTurnBound === true && src.semanticAuthority === "marion" && !!turnId;
   const adminInterface = buildAdminInterfaceTransport(src);
   const completionConfidence = completionStatus.completionConfidence;
   const requiresRetry = completionStatus.requiresRetry;
@@ -498,14 +578,24 @@ function createMarionFinalEnvelope(input = {}) {
   const finalRenderTelemetryRuntime=getFinalRenderTelemetryMod();
   const finalRenderTelemetry = finalRenderTelemetryRuntime && typeof finalRenderTelemetryRuntime.buildFinalRenderTelemetry === "function" ? safeObj(finalRenderTelemetryRuntime.buildFinalRenderTelemetry({source:"marionFinalEnvelope",stage:stateStage,reply,canEmit:!requiresRetry,finalEnvelopeTrusted:!requiresRetry,runtimeTelemetry:{failureSignature:failureSignatureAudit.failureSignature,intent:firstText(routing.intent,""),domain:firstText(routing.domain,routing.knowledgeDomain,"")},domainConfidence:routing.domainConfidence,error:firstText(diagnostics.error,metaInput.error,"")})) : {};
 
-  const finalEnvelope = { ...core, adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, telemetryVisibilityVersion: TELEMETRY_VISIBILITY_VERSION, failureSignature: failureSignatureAudit.failureSignature, failureSignatureAudit, finalRenderTelemetry, finalRenderTelemetryActive: !!Object.keys(finalRenderTelemetry).length, publicSurfaceClean: safeObj(finalRenderTelemetry).publicSurfaceClean !== false, validation: { finalReply: validateFinalReply(reply, { diagnostics, meta: metaInput, adaptiveTrustVerification }), replyContract: null }, meta: { freshMarionFinal: true, singleFinalAuthority: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, source: SOURCE, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalMarkers: FINAL_MARKERS.slice(), turnId, replySignature, stateSpineSchema: STATE_SPINE_SCHEMA, stateSpineSchemaCompat: STATE_SPINE_SCHEMA_COMPAT, telemetryVisibilityVersion: TELEMETRY_VISIBILITY_VERSION, failureSignature: failureSignatureAudit.failureSignature, failureSignatureAudit, adaptiveTrustVerificationVersion: ADAPTIVE_TRUST_VERIFICATION_VERSION, ethicalCarryActive, adminInterface } };
+  const currentTurnBound = src.currentTurnBound === true &&
+    safeStr(src.semanticAuthority).toLowerCase() === "marion" &&
+    !!safeStr(src.turnId || metaInput.turnId || memoryPatch.turnId);
+  const sessionId = typeof src.sessionId === "string" ? src.sessionId : "";
+  const finalEnvelope = { ...core, sessionId, currentTurnBound,
+    semanticAuthority: currentTurnBound ? "marion" : "unverified", adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, telemetryVisibilityVersion: TELEMETRY_VISIBILITY_VERSION, failureSignature: failureSignatureAudit.failureSignature, failureSignatureAudit, finalRenderTelemetry, finalRenderTelemetryActive: !!Object.keys(finalRenderTelemetry).length, publicSurfaceClean: safeObj(finalRenderTelemetry).publicSurfaceClean !== false, validation: { finalReply: validateFinalReply(reply, { diagnostics, meta: metaInput, adaptiveTrustVerification }), replyContract: null }, meta: { freshMarionFinal: true, singleFinalAuthority: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, source: SOURCE, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalMarkers: FINAL_MARKERS.slice(), turnId, replySignature, stateSpineSchema: STATE_SPINE_SCHEMA, stateSpineSchemaCompat: STATE_SPINE_SCHEMA_COMPAT, telemetryVisibilityVersion: TELEMETRY_VISIBILITY_VERSION, failureSignature: failureSignatureAudit.failureSignature, failureSignatureAudit, adaptiveTrustVerificationVersion: ADAPTIVE_TRUST_VERIFICATION_VERSION, ethicalCarryActive, adminInterface } };
   finalEnvelope.validation.replyContract = validateReplyContract(finalEnvelope);
 
   const finalEnvelopeCopy = jsonSafeClone(finalEnvelope, 6);
   const transportCopy = jsonSafeClone(transportMeta.transport, 3);
-  const response = { ...core, adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", directMarionAdminInterface: adminInterface.directMarionAdminInterface, marionAdminConversationAllowed: adminInterface.marionAdminConversationAllowed, publicUsersCanAddressMarion: false, sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), finalRenderTelemetry, finalRenderTelemetryActive: !!Object.keys(finalRenderTelemetry).length, publicSurfaceClean: safeObj(finalRenderTelemetry).publicSurfaceClean !== false, routing, memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, finalEnvelope: finalEnvelopeCopy, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, payload: { reply, text: reply, message: reply, answer: reply, output: reply, response: reply, authoritativeReply: reply, spokenText, adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", publicUsersCanAddressMarion: false, sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), final: true, marionFinal: true, handled: true, contractVersion: CONTRACT_VERSION, signature: FINAL_SIGNATURE, marionFinalSignature, finalSignature: marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalEnvelope: finalEnvelopeCopy, memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, transport: transportCopy }, packet: { final: true, marionFinal: true, handled: true, routing, synthesis: { reply, text: reply, answer: reply, output: reply, spokenText, final: true, marionFinal: true, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE }, memoryPatch, sessionPatch, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, meta: { final: true, marionFinal: true, handled: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalMarkers: FINAL_MARKERS.slice(), freshMarionFinal: true, singleFinalAuthority: true, replySignature, turnId, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, transport: transportCopy } }, speech: { enabled: !(src.speech && src.speech.enabled === false), silent: !!(src.speech && src.speech.silent), silentAudio: !!(src.speech && src.speech.silentAudio), textDisplay: reply, textSpeak: spokenText, presenceProfile: safeStr(safeObj(src.speech).presenceProfile || src.presenceProfile || "receptive"), nyxStateHint: safeStr(safeObj(src.speech).nyxStateHint || src.nyxStateHint || "receptive"), timingProfile: compactObject(safeObj(src.speech).timingProfile || safeObj(safeObj(resolvedEmotion).support).timing_profile || {}, 3, 20) }, ui: jsonSafeClone(transportMeta.ui, 3), transport: transportCopy, meta: { ...metaInput, freshMarionFinal: true, singleFinalAuthority: true, bridgeCompatible: true, widgetCompatible: true, ttsCompatible: true, stateSpineCompatible: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, finalMarkers: FINAL_MARKERS.slice(), source: SOURCE, replySignature, turnId, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, signature: marionFinalSignature, marionFinalSignature, finalEnvelopeAuthority: VERSION, resolvedEmotionPresent: !!Object.keys(resolvedEmotion).length, ethicalCarryActive, ethicalGate, defensiveEscalation, defensiveJustification, adaptiveTrustVerification, adaptiveTrustVerified: adaptiveTrustVerification.allowEmit !== false, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, adminInterface, diagnostics, transport: transportCopy }, diagnostics: { ...diagnostics, telemetryVisibilityVersion: TELEMETRY_VISIBILITY_VERSION, failureSignature: failureSignatureAudit.failureSignature, failureSignatureAudit, finalEnvelopeVersion: VERSION, contractVersion: CONTRACT_VERSION, freshMarionFinal: true, singleFinalAuthority: true, replyPresent: !!reply, nestedFinalEnvelopePresent: true, memoryPatchPresent: !!Object.keys(memoryPatch).length, sessionPatchPresent: !!Object.keys(sessionPatch).length, resolvedEmotionPresent: !!Object.keys(resolvedEmotion).length, ethicalCarryActive, ethicalGatePresent: !!Object.keys(ethicalGate).length, defensiveEscalationPresent: !!Object.keys(defensiveEscalation).length, defensiveJustificationPresent: !!Object.keys(defensiveJustification).length, adaptiveTrustVerification, adaptiveTrustVerified: adaptiveTrustVerification.allowEmit !== false, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, softRecoveryDetected: completionStatus.softRecoveryDetected, validation: finalEnvelope.validation.finalReply, replyContract: finalEnvelope.validation.replyContract, jsonSafe: true, transportSafe: true, adminInterface } };
-  return sanitizeFinalEnvelope(response);
+  const response = { ...core, sessionId, currentTurnBound,
+    semanticAuthority: currentTurnBound ? "marion" : "unverified",
+    authoritativeReply: reply, directReply: reply, visibleReply: reply,
+    displayReply: reply, publicReply: reply, finalReply: reply, adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", directMarionAdminInterface: adminInterface.directMarionAdminInterface, marionAdminConversationAllowed: adminInterface.marionAdminConversationAllowed, publicUsersCanAddressMarion: false, sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), finalRenderTelemetry, finalRenderTelemetryActive: !!Object.keys(finalRenderTelemetry).length, publicSurfaceClean: safeObj(finalRenderTelemetry).publicSurfaceClean !== false, routing, memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, finalEnvelope: finalEnvelopeCopy, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, payload: { reply, text: reply, message: reply, answer: reply, output: reply, response: reply, authoritativeReply: reply, spokenText, adminInterface, publicAgent: adminInterface.marionAdminConversationAllowed ? "Marion" : "Nyx", publicUsersCanAddressMarion: false, sixDomainCoverage: safeArray(routing.sixDomainCoverage), allKnowledgeDomains: safeArray(routing.allKnowledgeDomains), final: true, marionFinal: true, handled: true, contractVersion: CONTRACT_VERSION, signature: FINAL_SIGNATURE, marionFinalSignature, finalSignature: marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalEnvelope: finalEnvelopeCopy, memoryPatch, sessionPatch, resolvedEmotion, emotionSummary, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, transport: transportCopy }, packet: { final: true, marionFinal: true, handled: true, routing, synthesis: { reply, text: reply, answer: reply, output: reply, spokenText, final: true, marionFinal: true, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE }, memoryPatch, sessionPatch, ethicalGate, defensiveEscalation, defensiveJustification, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, meta: { final: true, marionFinal: true, handled: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, signature: marionFinalSignature, marionFinalSignature, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, finalMarkers: FINAL_MARKERS.slice(), freshMarionFinal: true, singleFinalAuthority: true, replySignature, turnId, ethicalCarryActive, adaptiveTrustVerification, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, transport: transportCopy } }, speech: { enabled: !(src.speech && src.speech.enabled === false), silent: !!(src.speech && src.speech.silent), silentAudio: !!(src.speech && src.speech.silentAudio), textDisplay: reply, textSpeak: spokenText, presenceProfile: safeStr(safeObj(src.speech).presenceProfile || src.presenceProfile || "receptive"), nyxStateHint: safeStr(safeObj(src.speech).nyxStateHint || src.nyxStateHint || "receptive"), timingProfile: compactObject(safeObj(src.speech).timingProfile || safeObj(safeObj(resolvedEmotion).support).timing_profile || {}, 3, 20) }, ui: jsonSafeClone(transportMeta.ui, 3), transport: transportCopy, meta: { ...metaInput, freshMarionFinal: true, singleFinalAuthority: true, bridgeCompatible: true, widgetCompatible: true, ttsCompatible: true, stateSpineCompatible: true, contractVersion: CONTRACT_VERSION, envelopeVersion: VERSION, finalMarkers: FINAL_MARKERS.slice(), source: SOURCE, replySignature, turnId, requiredSignature: REQUIRED_CHAT_ENGINE_SIGNATURE, signature: marionFinalSignature, marionFinalSignature, finalEnvelopeAuthority: VERSION, resolvedEmotionPresent: !!Object.keys(resolvedEmotion).length, ethicalCarryActive, ethicalGate, defensiveEscalation, defensiveJustification, adaptiveTrustVerification, adaptiveTrustVerified: adaptiveTrustVerification.allowEmit !== false, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, adminInterface, diagnostics, transport: transportCopy }, diagnostics: { ...diagnostics, telemetryVisibilityVersion: TELEMETRY_VISIBILITY_VERSION, failureSignature: failureSignatureAudit.failureSignature, failureSignatureAudit, finalEnvelopeVersion: VERSION, contractVersion: CONTRACT_VERSION, freshMarionFinal: true, singleFinalAuthority: true, replyPresent: !!reply, nestedFinalEnvelopePresent: true, memoryPatchPresent: !!Object.keys(memoryPatch).length, sessionPatchPresent: !!Object.keys(sessionPatch).length, resolvedEmotionPresent: !!Object.keys(resolvedEmotion).length, ethicalCarryActive, ethicalGatePresent: !!Object.keys(ethicalGate).length, defensiveEscalationPresent: !!Object.keys(defensiveEscalation).length, defensiveJustificationPresent: !!Object.keys(defensiveJustification).length, adaptiveTrustVerification, adaptiveTrustVerified: adaptiveTrustVerification.allowEmit !== false, completionStatus, completionConfidence, requiresRetry, recoverySuggested, stabilized, softRecoveryDetected: completionStatus.softRecoveryDetected, validation: finalEnvelope.validation.finalReply, replyContract: finalEnvelope.validation.replyContract, jsonSafe: true, transportSafe: true, adminInterface } };
+  return marionTraceSessionBinding("canonical_core_output",sanitizeFinalEnvelope(response));
 }
+
+const __marionCanonicalCoreFinalBuilder = createMarionFinalEnvelope;
 
 function createMarionErrorEnvelope(input = {}) { const reply = safeStr(input.reply || input.message || "Marion could not produce a valid final response."); return createMarionFinalEnvelope({ ...safeObj(input), reply, stateStage: "error", speech: { enabled: false, silent: true, silentAudio: true }, meta: { ...safeObj(input.meta), error: safeStr(input.code || input.error || "MARION_FINAL_ERROR"), detail: safeStr(input.detail || ""), fatal: true }, diagnostics: { ...safeObj(input.diagnostics), error: safeStr(input.code || input.error || "MARION_FINAL_ERROR"), detail: safeStr(input.detail || ""), fatal: true } }); }
 function isMarionFinalEnvelope(value) { const v = safeObj(value); const target = Object.keys(safeObj(v.finalEnvelope)).length ? safeObj(v.finalEnvelope) : v; const validation = validateReplyContract(target); return !!(validation.ok && safeObj(target.completionStatus).complete !== false); }
@@ -526,24 +616,36 @@ function adminVoiceEnvelopePromptFallback(prompt="",packet={}){
   return "";
 }
 function attachVisibleReplyAliases(packet={}){
-  const out=safeObj(packet);
-  const payload=safeObj(out.payload), result=safeObj(out.result), data=safeObj(out.data), voice=safeObj(out.voice), speech=safeObj(out.speech), fe=safeObj(out.finalEnvelope||payload.finalEnvelope||result.finalEnvelope||data.finalEnvelope);
-  const prompt=extractPromptForEnvelopeSelection(out);
-  const reply=firstText(out.publicReply,out.visibleReply,out.finalReply,out.reply,out.text,out.displayReply,out.spokenText,out.speechText,out.answer,out.output,out.response,voice.spokenText,voice.speechText,speech.textSpeak,speech.textDisplay,fe.publicReply,fe.visibleReply,fe.finalReply,fe.reply,fe.text,fe.displayReply,fe.spokenText,payload.publicReply,payload.visibleReply,payload.finalReply,payload.reply,payload.text,payload.spokenText,result.publicReply,result.visibleReply,result.finalReply,result.reply,result.text,result.spokenText,data.publicReply,data.visibleReply,data.finalReply,data.reply,data.text,deterministicEnvelopeKnowledgeReply(prompt),adminVoiceEnvelopePromptFallback(prompt,out));
-  if(!reply)return out;
-  out.reply=reply;out.publicReply=reply;out.visibleReply=reply;out.finalReply=reply;out.text=reply;out.displayReply=reply;out.spokenText=reply;out.speechText=reply;out.answer=reply;out.output=reply;out.response=reply;
-  out.payload={...payload,reply,publicReply:reply,visibleReply:reply,finalReply:reply,text:reply,displayReply:reply,spokenText:reply,speechText:reply,answer:reply,output:reply,response:reply};
-  out.finalEnvelope={...fe,reply,publicReply:reply,visibleReply:reply,finalReply:reply,text:reply,displayReply:reply,spokenText:reply,speechText:reply,answer:reply,output:reply,response:reply,final:true,marionFinal:true,canEmit:true};
-  const adminVoiceAllowed=out.adminVoiceDeliveryAllowed===true||out.adminVoiceRuntimeApproval===true||payload.adminVoiceDeliveryAllowed===true||payload.adminVoiceRuntimeApproval===true||voice.adminVoiceDeliveryAllowed===true||voice.adminVoiceRuntimeApproval===true||voice.privateVoiceDelivery===true;
-  out.voice={...voice,spokenText:voice.spokenText||reply,speechText:voice.speechText||reply,speakAllowed:adminVoiceAllowed&&!!reply,voiceMode:adminVoiceAllowed&&reply?"voice":"silent",projectedVoiceMode:adminVoiceAllowed&&reply?"voice":"silent",rawVoiceMode:adminVoiceAllowed&&reply?"voice":"silent",privateVoiceDelivery:adminVoiceAllowed,privateVoiceReceiveReady:adminVoiceAllowed&&!!reply,adminVoiceDeliveryAllowed:adminVoiceAllowed,adminVoiceRuntimeApproval:adminVoiceAllowed,adminOnlyVoiceDelivery:true,deliveryChannel:adminVoiceAllowed?"marion_admin_private_voice":"",capability:adminVoiceAllowed?"voice.private.receive":"",speechSyncEnabled:adminVoiceAllowed&&!!reply,audioStored:false,rawAudioStored:false,noRawAudioStored:true};
-  if(adminVoiceAllowed&&reply){
-    out.privateVoiceReceive={ok:true,version:"marion.adminPrivateVoiceReceive.envelope/1.0",stage:"admin_private_voice_receive_ready",capability:"voice.private.receive",deliveryChannel:"marion_admin_private_voice",speakAllowed:true,voiceMode:"voice",projectedVoiceMode:"voice",rawVoiceMode:"voice",spokenText:reply,speechText:reply,text:reply,speechSyncEnabled:true,singleUtterance:true,consumedForThisTurn:true,audioStored:false,rawAudioStored:false,noRawAudioStored:true,diagnosticsRedacted:true};
-    out.adminInterface={...safeObj(out.adminInterface),directMarionAdminInterface:true,marionAdminConversationAllowed:true,adminInterfaceScope:"marion_admin_conversation",publicUsersCanAddressMarion:false,publicUserFacing:false,adminOnly:true,authority:"Marion"};
-    out.publicAgent="Marion";
+  // Compatibility projection only. A reply alias must never issue authority,
+  // invent answer text, approve private voice, or invalidate the signed reply.
+  const out=safeObj(packet), fe=safeObj(out.finalEnvelope);
+  if (!isMarionFinalEnvelope(out) ||
+      out.ok !== true || out.final !== true || out.marionFinal !== true ||
+      out.currentTurnBound !== true || out.semanticAuthority !== "marion" ||
+      out.canEmit === false || !safeStr(fe.reply) ||
+      fe.currentTurnBound !== true || fe.semanticAuthority !== "marion" ||
+      safeObj(fe.completionStatus).complete !== true ||
+      safeObj(fe.adaptiveTrustVerification).allowEmit !== true ||
+      safeObj(out.completionStatus).complete === false ||
+      safeObj(out.adaptiveTrustVerification).allowEmit === false ||
+      safeObj(out.payload).final === false ||
+      safeObj(out.payload).marionFinal === false ||
+      (safeStr(out.reply) && out.reply !== fe.reply) ||
+      (safeStr(out.authoritativeReply) && out.authoritativeReply !== fe.reply)) {
+    return out;
   }
-  out.final=true;out.marionFinal=true;out.canEmit=true;out.publicSurfaceClean=true;
-  return out;
+  const reply=fe.reply, payload=safeObj(out.payload);
+  const aliases={authoritativeReply:reply,reply,text:reply,answer:reply,
+    output:reply,response:reply,message:reply,publicReply:reply,
+    visibleReply:reply,displayReply:reply,directReply:reply,
+    finalReply:reply,spokenText:reply,speechText:reply};
+  // Do not modify any envelope signatures, final flags, or administrator scope.
+  return {...out,...aliases,payload:{...payload,...aliases},
+    finalEnvelope:{...fe,...aliases},
+    speech:Object.keys(safeObj(out.speech)).length
+      ? {...out.speech,textSpeak:reply,textDisplay:reply} : out.speech};
 }
+
 // MARION_VISIBLE_FINAL_ENVELOPE_ALIAS_PATCH_END
 
 Object.assign(module.exports,{ attachVisibleReplyAliases, VERSION, ADAPTIVE_TRUST_VERIFICATION_VERSION, TELEMETRY_VISIBILITY_VERSION, FAILURE_SIGNATURE_AUDIT_VERSION, CONTRACT_VERSION, FINAL_SIGNATURE, SOURCE, REQUIRED_CHAT_ENGINE_SIGNATURE, MARION_FINAL_SIGNATURE_PREFIX, STATE_SPINE_SCHEMA, STATE_SPINE_SCHEMA_COMPAT, CANONICAL_ENDPOINT, FINAL_MARKERS, buildFinalSignature, createMarionFinalEnvelope, createMarionErrorEnvelope, isMarionFinalEnvelope, unwrapReply, validateFinalReply, validateReplyContract, normalizeFinalTransport, sanitizeFinalEnvelope, classifyFailureSignature, buildFailureSignatureAudit, isTelemetryLeakText, stripTelemetryLeakFromReply, buildAdaptiveTrustVerification, buildAdminInterfaceTransport, isDirectMarionAdminEnvelope, extractDomainConfidence, extractDomainConcierge, extractResponseShaping, extractEthicalGate, extractDefensiveEscalation, extractDefensiveJustification, buildResponse:createMarionFinalEnvelope,createResponse:createMarionFinalEnvelope,finalizeTurn:createMarionFinalEnvelope,safeResponse:attachVisibleReplyAliases,_internal: { extractReply, extractResolvedEmotion, normalizeRouting, hashText, safeObj, safeArray, jsonSafeClone, normalizePatch, extractDomainConfidence, extractDomainConcierge, extractResponseShaping, extractEthicalGate, extractDefensiveEscalation, extractDefensiveJustification, buildAdaptiveTrustVerification, buildAdminInterfaceTransport, isDirectMarionAdminEnvelope, isSoftRecoveryReply, isDiagnosticReply, isActionableFinalReply, buildCompletionStatus, hasHardFailure, normalizeStateStage, classifyFailureSignature, buildFailureSignatureAudit, isTelemetryLeakText, stripTelemetryLeakFromReply } , FINAL_RENDER_TELEMETRY_VERSION});
@@ -557,7 +659,11 @@ function priority90EnvelopeReadReply(packet){var p=safeObj(packet),payload=safeO
 function priority90EnvelopeIsWeakOrEcho(reply,prompt,packet){var r=safeStr(reply),p=safeStr(prompt),rn=priority90EnvelopeNormalizeCompare(r),pn=priority90EnvelopeNormalizeCompare(p),obj=safeObj(packet),meta=safeObj(obj.meta),diag=safeObj(obj.diagnostics);if(!r)return true;if(pn&&rn&&(rn===pn||(pn.length>18&&rn.indexOf(pn)>=0)||(rn.length>18&&pn.indexOf(rn)>=0)))return true;if(typeof isTelemetryLeakText==="function"&&isTelemetryLeakText(r))return true;if(typeof isPlanningScaffoldLeakText==="function"&&isPlanningScaffoldLeakText(r))return true;if(/\b(i['’]?m here|i am here|online|fully online|send the next|what are we working on|what['’]?s next|specific target|exact target|same prompt|runtime packet|final envelope|diagnostic packet|routekind|sessionpatch|replyauthority|failureSignature|runtimeTelemetry|bridge blocked an invalid public reply)\b/i.test(r))return true;var last=firstText(meta.lastAssistantReply,diag.lastAssistantReply,safeObj(obj.memoryPatch).lastAssistantReply,safeObj(obj.sessionPatch).lastAssistantReply);return !!(last&&priority90EnvelopeNormalizeCompare(last)===rn);}
 function priority90EnvelopeRepairReply(prompt){var source=safeStr(prompt);var deterministic=deterministicEnvelopeKnowledgeReply(source);if(deterministic)return deterministic;if(/^\s*(?:good\s+morning|morning)\b/i.test(source))return "Good morning, Mac. Marion is present, steady, and ready to continue without replaying the previous response.";if(/\b(priority\s*9c|priority\s*9d|priority\s*90|echo|fallback|suppression|loop|looping|deep conversational|multi[-\s]?layer|continuity)\b/i.test(source))return "Priority 9C/9D is locked at the final envelope: the visible reply must not echo the prompt, leak runtime state, or reuse a stale fallback.";if(/\b(next steps?|what['’]?s next|continue|keep going)\b/i.test(source))return "Next step: confirm the final envelope carries one clean reply across text, display, and spoken fields, then test repeated-prompt suppression.";if(source)return "Repeat the active Marion sequence: restate the task in fresh wording, complete the next concrete step, and confirm the public reply stays free of echo or meta-language.";return "";}
 function priority90EnvelopeApplyReply(packet,reply,flags){var out=safeObj(packet),clean=safeStr(reply);out.reply=clean;out.publicReply=clean;out.visibleReply=clean;out.finalReply=clean;out.text=clean;out.displayReply=clean;out.answer=clean;out.output=clean;out.response=clean;out.message=clean;out.spokenText=clean;out.speechText=clean;out.ok=out.ok!==false;out.final=true;out.marionFinal=true;out.canEmit=true;out.publicSurfaceClean=true;out.payload={...safeObj(out.payload),reply:clean,publicReply:clean,visibleReply:clean,finalReply:clean,text:clean,displayReply:clean,answer:clean,output:clean,response:clean,message:clean,spokenText:clean,speechText:clean,final:true,marionFinal:true,canEmit:true};out.finalEnvelope={...safeObj(out.finalEnvelope),reply:clean,publicReply:clean,visibleReply:clean,finalReply:clean,text:clean,displayReply:clean,answer:clean,output:clean,response:clean,message:clean,spokenText:clean,speechText:clean,final:true,marionFinal:true,canEmit:true,publicSurfaceClean:true,priority90EchoFallbackRepair:true};out.meta={...safeObj(out.meta),...safeObj(flags),priority90FinalEnvelopeEchoFallbackRepair:true,priority90FinalEnvelopeEchoFallbackRepairVersion:PRIORITY_90_FINAL_ENVELOPE_ECHO_FALLBACK_REPAIR_VERSION,noUserFacingDiagnostics:true};out.diagnostics={...safeObj(out.diagnostics),priority90FinalEnvelopeEchoFallbackRepair:true,priority90FinalEnvelopeEchoFallbackRepairVersion:PRIORITY_90_FINAL_ENVELOPE_ECHO_FALLBACK_REPAIR_VERSION,noUserFacingDiagnostics:true};return out;}
-function priority90EnvelopeDisciplinePacket(packet){var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out);if(priority90EnvelopeIsWeakOrEcho(reply,prompt,out)){var repair=priority90EnvelopeRepairReply(prompt);if(repair)return priority90EnvelopeApplyReply(out,repair,{priority90SuppressionReason:"weak_echo_or_fallback",originalReplyPreview:safeStr(reply).slice(0,160)});out.final=false;out.marionFinal=false;out.canEmit=false;out.suppressUserFacingReply=true;out.emit=false;out.blocked=true;out.reply="";out.text="";out.displayReply="";out.payload={...safeObj(out.payload),reply:"",text:"",displayReply:"",final:false,marionFinal:false,canEmit:false,suppressUserFacingReply:true,emit:false,blocked:true};return out;}return priority90EnvelopeApplyReply(out,reply,{priority90SuppressionReason:"clean_reply_reaffirmed"});}
+function priority90EnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out);
+// A private administrator envelope must never acquire final authority from
+// this public-facing echo/fallback decorator. Preserve upstream validation.
+if(isDirectMarionAdminEnvelope(out)||isDirectMarionAdminEnvelope(safeObj(out.input))){return out;}
+if(priority90EnvelopeIsWeakOrEcho(reply,prompt,out)){var repair=priority90EnvelopeRepairReply(prompt);if(repair)return priority90EnvelopeApplyReply(out,repair,{priority90SuppressionReason:"weak_echo_or_fallback",originalReplyPreview:safeStr(reply).slice(0,160)});out.final=false;out.marionFinal=false;out.canEmit=false;out.suppressUserFacingReply=true;out.emit=false;out.blocked=true;out.reply="";out.text="";out.displayReply="";out.payload={...safeObj(out.payload),reply:"",text:"",displayReply:"",final:false,marionFinal:false,canEmit:false,suppressUserFacingReply:true,emit:false,blocked:true};return out;}return priority90EnvelopeApplyReply(out,reply,{priority90SuppressionReason:"clean_reply_reaffirmed"});}
 var __priority90OriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority90CreateMarionFinalEnvelope(input){var original=safeObj(input);var packet=__priority90OriginalCreateMarionFinalEnvelope(input);return priority90EnvelopeDisciplinePacket({...safeObj(packet),input:original,prompt:firstText(original.prompt,original.userText,original.userQuery,original.textPrompt)});};
 var __priority90OriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -576,7 +682,7 @@ function priority9EEnvelopeMetaLeak(value){return /\b(i have the current request
 function priority9EEnvelopeTooSimilar(a,b){var an=priority9EEnvelopeNormalize(a),bn=priority9EEnvelopeNormalize(b);if(!an||!bn)return false;if(an===bn)return true;var aw=an.split(" ").filter(Boolean),bw=bn.split(" ").filter(Boolean),s=new Set(aw),hit=0;for(var i=0;i<bw.length;i+=1){if(s.has(bw[i]))hit+=1;}return hit/Math.max(aw.length,bw.length)>=0.82;}
 function priority9EEnvelopeLastReply(packet){var p=safeObj(packet),meta=safeObj(p.meta),diag=safeObj(p.diagnostics),session=safeObj(p.sessionPatch),memory=safeObj(p.memoryPatch);return firstText(meta.lastAssistantReply,diag.lastAssistantReply,session.lastAssistantReply,memory.lastAssistantReply);}
 function priority9EEnvelopeFreshContinuation(prompt,lastReply){var source=safeStr([prompt,lastReply].join(" "));if(/priority\s*(?:9e|90|9c|9d)|loop|fallback|echo|continuation|five[-\s]?turn|nyx route|handoff/i.test(source))return "Run the Priority 90/9E test again: confirm Marion is still on Priority 90/9E, retest “Next steps,” retest “Run that again,” verify fresh wording, block internal recovery wording, and pass the live test only when the answer gives a useful action sequence.";return "Run Priority 9E again: name the Priority 9E task directly, retest the continuation command, verify fresh wording, block internal recovery wording, and pass only when Marion gives a useful action sequence.";}
-function priority9EEnvelopeDisciplinePacket(packet){var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out),last=priority9EEnvelopeLastReply(out),clean=reply;if(priority9EEnvelopeContinuation(prompt)||priority9EEnvelopeMetaLeak(reply)||priority9EEnvelopeTooSimilar(reply,last))clean=priority9EEnvelopeFreshContinuation(prompt,last||reply);if(priority9EEnvelopeMetaLeak(clean)||!clean)clean=priority9EEnvelopeFreshContinuation(prompt,last||reply);return priority90EnvelopeApplyReply(out,clean,{priority9EFinalEnvelopeMetaRecoverySuppression:true,priority9EFinalEnvelopeMetaRecoverySuppressionVersion:PRIORITY_9E_FINAL_ENVELOPE_META_RECOVERY_SUPPRESSION_VERSION,priority9ESuppressionReason:clean!==reply?"continuation_or_meta_recovery_repaired":"clean_reply_reaffirmed",noUserFacingDiagnostics:true});}
+function priority9EEnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out),last=priority9EEnvelopeLastReply(out),clean=reply;if(priority9EEnvelopeContinuation(prompt)||priority9EEnvelopeMetaLeak(reply)||priority9EEnvelopeTooSimilar(reply,last))clean=priority9EEnvelopeFreshContinuation(prompt,last||reply);if(priority9EEnvelopeMetaLeak(clean)||!clean)clean=priority9EEnvelopeFreshContinuation(prompt,last||reply);return priority90EnvelopeApplyReply(out,clean,{priority9EFinalEnvelopeMetaRecoverySuppression:true,priority9EFinalEnvelopeMetaRecoverySuppressionVersion:PRIORITY_9E_FINAL_ENVELOPE_META_RECOVERY_SUPPRESSION_VERSION,priority9ESuppressionReason:clean!==reply?"continuation_or_meta_recovery_repaired":"clean_reply_reaffirmed",noUserFacingDiagnostics:true});}
 var __priority9EOriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority9ECreateMarionFinalEnvelope(input){return priority9EEnvelopeDisciplinePacket(__priority9EOriginalCreateMarionFinalEnvelope(input));};
 var __priority9EOriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -593,7 +699,7 @@ function priority9ER2EnvelopeMetaLeak(value){return /\b(i have the current reque
 function priority9ER2EnvelopeHasConcreteContinuation(value){var t=safeStr(value);if(!t||priority9ER2EnvelopeMetaLeak(t))return false;return /\b(run|repeat|retest|confirm|verify|reject|block|lock|move|advance|continue|complete|check|test)\b/i.test(t)&&/\b(priority|lane|sequence|test|prompt|reply|wording|governor|continuation|fallback|echo|next step|action)\b/i.test(t);}
 function priority9ER2EnvelopeTaskSource(packet){var p=safeObj(packet),meta=safeObj(p.meta),diag=safeObj(p.diagnostics),session=safeObj(p.sessionPatch),memory=safeObj(p.memoryPatch),input=safeObj(p.input),prog=safeObj(meta.progressionMemory||memory.progressionMemory||session.progressionMemory||input.progressionMemory);return firstText(meta.lastValidTask,meta.activeTask,meta.currentTask,meta.pendingAction,meta.lastUserIntent,diag.lastValidTask,session.lastValidTask,session.activeTask,memory.lastValidTask,memory.activeTask,prog.lastValidTask,prog.pendingAction,prog.lastUserIntent,prog.currentStep,input.lastValidTask,input.activeTask,input.pendingAction,input.lastUserIntent);}
 function priority9ER2EnvelopeFreshContinuation(prompt,lastReply,packet){var source=safeStr([prompt,lastReply,priority9ER2EnvelopeTaskSource(packet)].join(" "));if(/priority\s*(?:90|9c|9d)|echo|fallback|suppression|five[-\s]?turn|lane[-\s]?lock|nyx route|handoff/i.test(source))return "Run the Priority 90/9E test again: confirm Marion is still on Priority 90/9E, retest “Next steps,” retest “Run that again,” verify fresh wording, block internal recovery wording, and pass the live test only when the answer gives a useful action sequence.";if(/priority\s*9e|loop governor|meta[-\s]?recovery|continuation enforcement|concrete continuation/i.test(source))return "Run Priority 9E again: name the Priority 9E task directly, retest the continuation command, verify fresh wording, block internal recovery wording, and pass only when Marion gives a useful action sequence.";return "Run the Priority 90/9E test again: confirm Marion is still on Priority 90/9E, retest “Next steps,” retest “Run that again,” verify fresh wording, block internal recovery wording, and pass the live test only when the answer gives a useful action sequence.";}
-function priority9ER2EnvelopeDisciplinePacket(packet){var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out),last=priority9EEnvelopeLastReply(out),clean=reply;if(priority9ER2EnvelopeContinuation(prompt)||priority9ER2EnvelopeMetaLeak(reply)||!priority9ER2EnvelopeHasConcreteContinuation(reply)&&priority9EEnvelopeTooSimilar(reply,last)){clean=priority9ER2EnvelopeFreshContinuation(prompt,last||reply,out);}if(priority9ER2EnvelopeMetaLeak(clean)||!priority9ER2EnvelopeHasConcreteContinuation(clean)&&priority9ER2EnvelopeContinuation(prompt)){clean=priority9ER2EnvelopeFreshContinuation(prompt,last||reply,out);}return priority90EnvelopeApplyReply(out,clean,{priority9ER2FinalEnvelopeConcreteContinuation:true,priority9ER2FinalEnvelopeConcreteContinuationVersion:PRIORITY_9E_R2_FINAL_ENVELOPE_CONCRETE_CONTINUATION_ENFORCEMENT_VERSION,priority9ER2Reason:clean!==reply?"concrete_continuation_enforced":"clean_reply_reaffirmed",noUserFacingDiagnostics:true});}
+function priority9ER2EnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out),last=priority9EEnvelopeLastReply(out),clean=reply;if(priority9ER2EnvelopeContinuation(prompt)||priority9ER2EnvelopeMetaLeak(reply)||!priority9ER2EnvelopeHasConcreteContinuation(reply)&&priority9EEnvelopeTooSimilar(reply,last)){clean=priority9ER2EnvelopeFreshContinuation(prompt,last||reply,out);}if(priority9ER2EnvelopeMetaLeak(clean)||!priority9ER2EnvelopeHasConcreteContinuation(clean)&&priority9ER2EnvelopeContinuation(prompt)){clean=priority9ER2EnvelopeFreshContinuation(prompt,last||reply,out);}return priority90EnvelopeApplyReply(out,clean,{priority9ER2FinalEnvelopeConcreteContinuation:true,priority9ER2FinalEnvelopeConcreteContinuationVersion:PRIORITY_9E_R2_FINAL_ENVELOPE_CONCRETE_CONTINUATION_ENFORCEMENT_VERSION,priority9ER2Reason:clean!==reply?"concrete_continuation_enforced":"clean_reply_reaffirmed",noUserFacingDiagnostics:true});}
 var __priority9ER2OriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority9ER2CreateMarionFinalEnvelope(input){return priority9ER2EnvelopeDisciplinePacket(__priority9ER2OriginalCreateMarionFinalEnvelope(input));};
 var __priority9ER2OriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -613,7 +719,7 @@ function priority9ER3EnvelopeSpecificReply(prompt,lastReply,packet,reply){var la
 function priority9ER3EnvelopeHasNamedTask(value){return /\bPriority\s*(?:90\/9E|9E[-\s]?R3|9E|90|9C|9D)\b/i.test(safeStr(value));}
 function priority9ER3EnvelopeHasUsefulAction(value){var t=safeStr(value);return /\b(confirm|retest|test|verify|block|pass|run|mark|complete)\b/i.test(t)&&/\b(Priority|Next steps|Run that again|fresh wording|recovery wording|action sequence|echo|fallback)\b/i.test(t);}
 function priority9ER3EnvelopeShouldRepair(prompt,reply,lastReply,packet){var p=safeStr(prompt),r=safeStr(reply);if(priority9ER3EnvelopeContinuation(p)&&(!priority9ER3EnvelopeHasNamedTask(r)||!priority9ER3EnvelopeHasUsefulAction(r)||priority9ER3EnvelopeAbstractLeak(r)))return true;if(priority9ER3EnvelopeAbstractLeak(r))return true;if(typeof priority9ER2EnvelopeMetaLeak==="function"&&priority9ER2EnvelopeMetaLeak(r))return true;if(typeof priority9EEnvelopeMetaLeak==="function"&&priority9EEnvelopeMetaLeak(r))return true;if(lastReply&&typeof priority9EEnvelopeTooSimilar==="function"&&priority9EEnvelopeTooSimilar(r,lastReply))return true;return false;}
-function priority9ER3EnvelopeDisciplinePacket(packet){var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out),last=priority9EEnvelopeLastReply(out),clean=safeStr(reply);if(priority9ER3EnvelopeShouldRepair(prompt,clean,last,out))clean=priority9ER3EnvelopeSpecificReply(prompt,last,out,reply);if(priority9ER3EnvelopeContinuation(prompt)&&(!priority9ER3EnvelopeHasNamedTask(clean)||priority9ER3EnvelopeAbstractLeak(clean)))clean=priority9ER3EnvelopeSpecificReply(prompt,last,out,reply);return priority90EnvelopeApplyReply(out,clean,{priority9ER3FinalEnvelopeSpecificTaskRecall:true,priority9ER3FinalEnvelopeSpecificTaskRecallVersion:PRIORITY_9E_R3_FINAL_ENVELOPE_SPECIFIC_TASK_RECALL_ENFORCEMENT_VERSION,priority9ER3Reason:clean!==reply?"specific_task_recall_enforced":"clean_reply_reaffirmed",noUserFacingDiagnostics:true});}
+function priority9ER3EnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;var out=safeObj(packet),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out),last=priority9EEnvelopeLastReply(out),clean=safeStr(reply);if(priority9ER3EnvelopeShouldRepair(prompt,clean,last,out))clean=priority9ER3EnvelopeSpecificReply(prompt,last,out,reply);if(priority9ER3EnvelopeContinuation(prompt)&&(!priority9ER3EnvelopeHasNamedTask(clean)||priority9ER3EnvelopeAbstractLeak(clean)))clean=priority9ER3EnvelopeSpecificReply(prompt,last,out,reply);return priority90EnvelopeApplyReply(out,clean,{priority9ER3FinalEnvelopeSpecificTaskRecall:true,priority9ER3FinalEnvelopeSpecificTaskRecallVersion:PRIORITY_9E_R3_FINAL_ENVELOPE_SPECIFIC_TASK_RECALL_ENFORCEMENT_VERSION,priority9ER3Reason:clean!==reply?"specific_task_recall_enforced":"clean_reply_reaffirmed",noUserFacingDiagnostics:true});}
 var __priority9ER3OriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority9ER3CreateMarionFinalEnvelope(input){return priority9ER3EnvelopeDisciplinePacket(__priority9ER3OriginalCreateMarionFinalEnvelope(input));};
 var __priority9ER3OriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -639,7 +745,7 @@ function priority9FEnvelopeReplyFor(prompt="",reply=""){
  const next=/surgical autopsy|patch|fix|update|resend|zip|downloadable/i.test(source)?"patch the tight runtime set, run the 9F regression, and only then move toward voice":"run a five-turn layered-intent test and confirm Marion preserves the deeper task without exposing recovery language";
  return `I’m reading this as ${lane}. The surface request is to ${surface}; the deeper intent is to ${intent}. The main risk is ${risk}, so the response mode should be ${mode}: hold the context, answer the real task, and give the next concrete move. Next move: ${next}.`;
 }
-function priority9FEnvelopeDisciplinePacket(packet={}){
+function priority9FEnvelopeDisciplinePacket(packet={}){if(marionLegacyProjectionProtected(packet))return packet;
  const out=safeObj(packet), prompt=priority90EnvelopePrompt(out), reply=priority90EnvelopeReadReply(out);
  if(priority9FEnvelopeDeepPrompt(prompt)&&(!priority9FEnvelopeHasStack(reply)||priority9FEnvelopeWeak(reply)))return priority90EnvelopeApplyReply(out,priority9FEnvelopeReplyFor(prompt,reply),{priority9FFinalEnvelopeDeepConversationalStack:true,priority9FFinalEnvelopeDeepConversationalStackVersion:PRIORITY_9F_FINAL_ENVELOPE_DEEP_CONVERSATIONAL_STACK_VERSION,noUserFacingDiagnostics:true});
  return out;
@@ -666,7 +772,7 @@ function priority9FR1EnvelopeCollect(value,depth,seen){if(value==null||depth>4)r
 ["packet","ctx","options","fallback","input","body","payload","meta","diagnostics","normalized","norm","routing","route","state","session","memory","conversationState","progressionMemory","memoryPatch","sessionPatch","finalEnvelope","questionShape"].forEach(function(k){try{if(value[k]!=null)out=out.concat(priority9FR1EnvelopeCollect(value[k],depth+1,seen));}catch(_){}});return out;}
 function priority9FR1EnvelopeSource(packet){return priority9FR1EnvelopeCollect(packet,0,[]).filter(Boolean).join(" ");}
 function priority9FR1EnvelopeShouldForce(packet){var out=safeObj(packet),source=priority9FR1EnvelopeSource(out),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out);return priority9FR1LayeredPromptText(source)||priority9FR1LayeredPromptText(prompt)||priority9FR1Stale9ERecallText(reply)&&priority9FR1LayeredPromptText(source+" "+prompt);}
-function priority9FR1EnvelopeDisciplinePacket(packet){var out=safeObj(packet);if(priority9FR1EnvelopeShouldForce(out)){return priority90EnvelopeApplyReply(out,priority9FR1LayeredReplyFor(priority9FR1EnvelopeSource(out)),{priority9FR1FinalEnvelopeLayeredPrecedenceHotfix:true,priority9FR1FinalEnvelopeLayeredPrecedenceHotfixVersion:PRIORITY_9F_R1_FINAL_ENVELOPE_LAYERED_PRECEDENCE_HOTFIX_VERSION,priority9FR1Reason:"layered_prompt_overrode_9e_recall",noUserFacingDiagnostics:true});}return out;}
+function priority9FR1EnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;var out=safeObj(packet);if(priority9FR1EnvelopeShouldForce(out)){return priority90EnvelopeApplyReply(out,priority9FR1LayeredReplyFor(priority9FR1EnvelopeSource(out)),{priority9FR1FinalEnvelopeLayeredPrecedenceHotfix:true,priority9FR1FinalEnvelopeLayeredPrecedenceHotfixVersion:PRIORITY_9F_R1_FINAL_ENVELOPE_LAYERED_PRECEDENCE_HOTFIX_VERSION,priority9FR1Reason:"layered_prompt_overrode_9e_recall",noUserFacingDiagnostics:true});}return out;}
 var __priority9FR1OriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority9FR1CreateMarionFinalEnvelope(input){return priority9FR1EnvelopeDisciplinePacket(__priority9FR1OriginalCreateMarionFinalEnvelope(input));};
 var __priority9FR1OriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -683,7 +789,7 @@ function priority9FR2EnvelopeDomainHijackReply(value){var t=priority9FR2Envelope
 function priority9FR2EnvelopeRouteHijack(value){var t=priority9FR2EnvelopeNormalize(value);return /\b(primarydomain psychology|selecteddomain psychology|knowledgedomain psychology|domain psychology|route psychology|primarydomain english|selecteddomain english|knowledgedomain english|domain english|primarydomain general reasoning|selecteddomain general reasoning|domain general reasoning)\b/i.test(t);}
 function priority9FR2EnvelopeReplyFor(value){var source=priority9FR2EnvelopeText(value);var patch=/\b(surgical autopsy|patch|hotfix|fix|update|resend|zip|downloadable|files?|critical updates|gap refinements)\b/i.test(source);var surface=patch?"patch the Marion runtime so 9F cannot be hijacked by the psychology, English, or general reasoning domain":"stabilize Marion’s live conversational behavior inside the 9F stack";var intent=patch?"keep layered conversational prompts in Marion’s conversational-architecture lane while blocking six-domain fallback replies":"preserve context, avoid looping, and turn disjointed input into a clear next move";var risk=patch?"domain hijack after 9F-R1, where a psychology or general-domain answer replaces the real Marion task":"domain fallback overpowering the layered conversational stack";var next=patch?"enforce 9F-R2 in composer, router, concierge, bridge, final envelope, state, confidence, and index, then rerun the live layered prompt":"keep 9F dominant over stale recall and domain fallback, then rerun the layered prompt and pass only when Marion returns surface request, deeper intent, risk, execution mode, and next action";return "I’m reading this as Priority 9F-R2: domain hijack suppression. The surface request is to "+surface+"; the deeper intent is to "+intent+". The active lane is Marion conversational architecture, not psychology, English, or general reasoning. The main risk is "+risk+", so the response mode stays layered conversational: hold the context, answer the real task, and give the next concrete move. Next move: "+next+".";}
 function priority9FR2EnvelopeShouldForce(packet){var out=safeObj(packet),source=priority9FR1EnvelopeSource(out),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out);return (priority9FR2EnvelopeLayeredPrompt(source)||priority9FR2EnvelopeLayeredPrompt(prompt))&&(priority9FR2EnvelopeDomainHijackReply(reply)||priority9FR2EnvelopeRouteHijack(source)||priority9FR1Stale9ERecallText(reply)||/Priority\s*9F-R1/i.test(reply));}
-function priority9FR2EnvelopeDisciplinePacket(packet){var out=safeObj(packet);if(priority9FR2EnvelopeShouldForce(out)){return priority90EnvelopeApplyReply(out,priority9FR2EnvelopeReplyFor(priority9FR1EnvelopeSource(out)),{priority9FR2FinalEnvelopeDomainHijackSuppression:true,priority9FR2FinalEnvelopeDomainHijackSuppressionVersion:PRIORITY_9F_R2_FINAL_ENVELOPE_DOMAIN_HIJACK_SUPPRESSION_VERSION,priority9FR2Reason:"layered_prompt_overrode_domain_hijack",domainHijackSuppressed:true,noUserFacingDiagnostics:true});}return out;}
+function priority9FR2EnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;var out=safeObj(packet);if(priority9FR2EnvelopeShouldForce(out)){return priority90EnvelopeApplyReply(out,priority9FR2EnvelopeReplyFor(priority9FR1EnvelopeSource(out)),{priority9FR2FinalEnvelopeDomainHijackSuppression:true,priority9FR2FinalEnvelopeDomainHijackSuppressionVersion:PRIORITY_9F_R2_FINAL_ENVELOPE_DOMAIN_HIJACK_SUPPRESSION_VERSION,priority9FR2Reason:"layered_prompt_overrode_domain_hijack",domainHijackSuppressed:true,noUserFacingDiagnostics:true});}return out;}
 var __priority9FR2OriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority9FR2CreateMarionFinalEnvelope(input){return priority9FR2EnvelopeDisciplinePacket(__priority9FR2OriginalCreateMarionFinalEnvelope(input));};
 var __priority9FR2OriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -700,7 +806,7 @@ function priority9FR3EnvelopeLayeredPrompt(value){var t=priority9FR3EnvelopeNorm
 function priority9FR3EnvelopePromptEcho(reply,prompt){var r=priority9FR3EnvelopeNormalize(reply),p=priority9FR3EnvelopeNormalize(prompt);if(!r||!p)return false;if(r===p)return true;if(p.length>36&&(r.indexOf(p)>=0||p.indexOf(r)>=0))return true;var rw=r.split(" ").filter(Boolean),pw=p.split(" ").filter(Boolean);if(rw.length<5||pw.length<5)return false;var set={};for(var i=0;i<pw.length;i+=1)set[pw[i]]=true;var hit=0;for(var j=0;j<rw.length;j+=1)if(set[rw[j]])hit+=1;return hit/Math.max(rw.length,pw.length)>=0.86;}
 function priority9FR3EnvelopeReplyFor(value){var source=priority9FR3EnvelopeText(value);var patch=/\b(surgical autopsy|line[-\s]?by[-\s]?line|audit|patch|hotfix|fix|update|resend|zip|downloadable|files?|critical updates|gap refinements)\b/i.test(source);return patch?"I’m reading this as Priority 9F-R3: ALT runtime prompt-echo suppression. The surface request is to patch the Marion ALT/admin runtime so it never returns the raw user prompt as the final answer; the deeper intent is to keep 9F layered conversational prompts inside Marion’s conversational-architecture lane. The active lane is Marion conversational architecture. The main risk is the ALT handler falling back to prompt echo after stale recall and domain hijack have been suppressed. Next move: enforce prompt-echo rejection across composer, admin gateway, bridge, final envelope, loop guard, voice gateway, and index, then rerun the live layered prompt.":"I’m reading this as Priority 9F-R3: ALT runtime prompt-echo suppression. The surface request is to stabilize Marion’s layered conversational behavior; the deeper intent is to preserve context, avoid looping, and turn disjointed input into a clear next move. The active lane is Marion conversational architecture. The main risk is the ALT/admin handler returning the raw prompt instead of the composed answer, so the response mode must stay layered: identify the surface request, deeper intent, risk, execution mode, and next action. Next move: keep 9F dominant across ALT, bridge, final envelope, and last-mile render, then rerun the live layered prompt.";}
 function priority9FR3EnvelopeShouldForce(packet){var out=safeObj(packet),source=priority9FR1EnvelopeSource(out),prompt=priority90EnvelopePrompt(out),reply=priority90EnvelopeReadReply(out);if(!(priority9FR3EnvelopeLayeredPrompt(source)||priority9FR3EnvelopeLayeredPrompt(prompt)))return false;return !reply||priority9FR3EnvelopePromptEcho(reply,prompt)||priority9FR2EnvelopeDomainHijackReply(reply)||priority9FR1Stale9ERecallText(reply)||/Priority\s*9F-R[12]/i.test(reply);}
-function priority9FR3EnvelopeDisciplinePacket(packet){var out=safeObj(packet);if(priority9FR3EnvelopeShouldForce(out)){return priority90EnvelopeApplyReply(out,priority9FR3EnvelopeReplyFor(priority9FR1EnvelopeSource(out)),{priority9FR3FinalEnvelopeAltPromptEchoSuppression:true,priority9FR3FinalEnvelopeAltPromptEchoSuppressionVersion:PRIORITY_9F_R3_FINAL_ENVELOPE_ALT_PROMPT_ECHO_SUPPRESSION_VERSION,priority9FR3Reason:"layered_prompt_overrode_alt_prompt_echo",promptEchoSuppressed:true,noUserFacingDiagnostics:true});}return out;}
+function priority9FR3EnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;var out=safeObj(packet);if(priority9FR3EnvelopeShouldForce(out)){return priority90EnvelopeApplyReply(out,priority9FR3EnvelopeReplyFor(priority9FR1EnvelopeSource(out)),{priority9FR3FinalEnvelopeAltPromptEchoSuppression:true,priority9FR3FinalEnvelopeAltPromptEchoSuppressionVersion:PRIORITY_9F_R3_FINAL_ENVELOPE_ALT_PROMPT_ECHO_SUPPRESSION_VERSION,priority9FR3Reason:"layered_prompt_overrode_alt_prompt_echo",promptEchoSuppressed:true,noUserFacingDiagnostics:true});}return out;}
 var __priority9FR3OriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority9FR3CreateMarionFinalEnvelope(input){return priority9FR3EnvelopeDisciplinePacket(__priority9FR3OriginalCreateMarionFinalEnvelope(input));};
 var __priority9FR3OriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -723,7 +829,7 @@ function priority9FR4EnvelopeReply(){return "Next steps: lock Priority 9F-R3 as 
 function priority9FR4EnvelopeReadReply(packet){if(!packet||typeof packet!=="object")return priority9FR4EnvelopeStr(packet);const p=packet.payload&&typeof packet.payload==="object"?packet.payload:{};const f=packet.finalEnvelope&&typeof packet.finalEnvelope==="object"?packet.finalEnvelope:{};return priority9FR4EnvelopeStr(packet.reply||packet.finalReply||packet.publicReply||packet.visibleReply||packet.text||packet.message||packet.response||packet.answer||p.reply||p.finalReply||p.publicReply||p.visibleReply||p.text||p.message||f.reply||f.finalReply||f.publicReply||f.visibleReply||f.text||f.message);}
 function priority9FR4EnvelopeApply(packet, reply){const out=(packet&&typeof packet==="object"&&!Array.isArray(packet))?{...packet}:{};const final=priority9FR4EnvelopeStr(reply)||priority9FR4EnvelopeReply();["reply","finalReply","publicReply","visibleReply","text","message","response","answer","spokenText"].forEach(k=>{out[k]=final;});out.payload={...(out.payload&&typeof out.payload==="object"?out.payload:{}),reply:final,finalReply:final,publicReply:final,visibleReply:final,text:final,message:final,answer:final};out.finalEnvelope={...(out.finalEnvelope&&typeof out.finalEnvelope==="object"?out.finalEnvelope:{}),reply:final,finalReply:final,publicReply:final,visibleReply:final,text:final,message:final,answer:final};out.priority9FR4ContinuationCarryEnforced=true;out.priority9FR4ContinuationCarryVersion=PRIORITY_9F_R4_FINAL_ENVELOPE_CONTINUATION_CARRY_VERSION;out.noUserFacingDiagnostics=true;return out;}
 function priority9FR4EnvelopeShouldForce(packet){const prompt=priority9FR4EnvelopePrompt(packet);const source=[prompt,priority9FR4EnvelopeCollect(packet)].join(" ");const reply=priority9FR4EnvelopeReadReply(packet);return priority9FR4EnvelopeIsCarryInstruction(prompt)||priority9FR4EnvelopeIsCarryInstruction(source)||(priority9FR4EnvelopeIsShortContinuation(prompt)&&priority9FR4EnvelopeHas9FContext(source))||((priority9FR4EnvelopeIsShortContinuation(prompt)||priority9FR4EnvelopeIsCarryInstruction(source))&&priority9FR4EnvelopeOldHandoff(reply));}
-function priority9FR4EnvelopeDisciplinePacket(packet){return priority9FR4EnvelopeShouldForce(packet)?priority9FR4EnvelopeApply(packet,priority9FR4EnvelopeReply()):packet;}
+function priority9FR4EnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;return priority9FR4EnvelopeShouldForce(packet)?priority9FR4EnvelopeApply(packet,priority9FR4EnvelopeReply()):packet;}
 var __priority9FR4OriginalCreateMarionFinalEnvelope=createMarionFinalEnvelope;
 createMarionFinalEnvelope=function priority9FR4CreateMarionFinalEnvelope(input){return priority9FR4EnvelopeDisciplinePacket(__priority9FR4OriginalCreateMarionFinalEnvelope(input));};
 var __priority9FR4OriginalAttachVisibleReplyAliases=attachVisibleReplyAliases;
@@ -791,7 +897,7 @@ function priority9GEnvelopeShouldForce(packet){
   const reply=priority9GReadReply(packet);
   return priority9GIsActivationText(prompt)||priority9GIsActivationText(source)||(priority9GIsShortFollowup(prompt)&&priority9GHasContext(source))||((priority9GIsActivationText(source)||priority9GIsShortFollowup(prompt))&&priority9GOldLaneLeak(reply));
 }
-function priority9GEnvelopeDisciplinePacket(packet){
+function priority9GEnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;
   if(!priority9GEnvelopeShouldForce(packet))return packet;
   const prompt=priority9GEnvelopePrompt(packet);
   return priority9GApplyPacket(packet,priority9GReplyFor(prompt),prompt);
@@ -942,7 +1048,7 @@ function priority9HApplyPacket(packet,reply,prompt,source){
 
 function priority9HEnvelopePrompt(packet){const p=priority9HObj(packet),pl=priority9HObj(p.payload),m=priority9HObj(p.meta),d=priority9HObj(p.diagnostics),c=priority9HObj(p.context);return priority9HStr(p.prompt||p.userPrompt||p.userText||p.input||p.text||pl.prompt||pl.userText||pl.text||m.prompt||d.prompt||c.prompt||"");}
 function priority9HEnvelopeShouldForce(packet){const prompt=priority9HEnvelopePrompt(packet);const source=[prompt,priority9HCollect(packet)].join(" ");const reply=priority9HReadReply(packet);return priority9HIsActivationText(prompt)||priority9HIsActivationText(source)||priority9HIs9IPrecheckText(source)||(priority9HIsShortFollowup(prompt)&&priority9HHasContext(source))||((priority9HIsShortFollowup(prompt)||priority9HHasContext(source))&&(priority9HIsOldLaneLeak(reply)||priority9HPromptEcho(reply,prompt)||priority9HIsReactivationWording(reply)));}
-function priority9HEnvelopeDisciplinePacket(packet){if(!priority9HEnvelopeShouldForce(packet))return packet;const prompt=priority9HEnvelopePrompt(packet);const source=[prompt,priority9HCollect(packet)].join(" ");return priority9HApplyPacket(packet,priority9HReplyFor(prompt,source),prompt,source);}
+function priority9HEnvelopeDisciplinePacket(packet){if(marionLegacyProjectionProtected(packet))return packet;if(!priority9HEnvelopeShouldForce(packet))return packet;const prompt=priority9HEnvelopePrompt(packet);const source=[prompt,priority9HCollect(packet)].join(" ");return priority9HApplyPacket(packet,priority9HReplyFor(prompt,source),prompt,source);}
 var __priority9HOriginalCreateMarionFinalEnvelope=typeof createMarionFinalEnvelope==="function"?createMarionFinalEnvelope:null;
 if(__priority9HOriginalCreateMarionFinalEnvelope){createMarionFinalEnvelope=function priority9HCreateMarionFinalEnvelope(input={}){return priority9HEnvelopeDisciplinePacket(__priority9HOriginalCreateMarionFinalEnvelope(input));};module.exports.createMarionFinalEnvelope=createMarionFinalEnvelope;}
 var __priority9HOriginalAttachVisibleReplyAliases=typeof attachVisibleReplyAliases==="function"?attachVisibleReplyAliases:null;
@@ -983,7 +1089,21 @@ function priority9IJApplyPacket(packet,reply,prompt,source,lane){var out=(packet
 function priority9IJShouldForceText(prompt,source,reply){var lane=priority9IJSequencedLaneFor(prompt,source,reply);return lane||"";}
 
 function priority9IJEnvelopePrompt(packet){var p=priority9IJObj(packet),pl=priority9IJObj(p.payload),m=priority9IJObj(p.meta),r=priority9IJObj(p.routing),s=priority9IJObj(p.statePatch);return priority9IJStr(p.prompt||p.userText||p.text||pl.prompt||pl.userText||pl.text||m.prompt||m.userText||r.prompt||s.prompt||"");}
-function priority9IJEnvelopeDisciplinePacket(packet){var prompt=priority9IJEnvelopePrompt(packet);var source=[prompt,priority9IJCollect(packet)].join(" ");var reply=priority9IJReadReply(packet);var lane=priority9IJShouldForceText(prompt,source,reply);if(!lane)return packet;return priority9IJApplyPacket(packet,lane==="9j"?priority9JReplyFor(prompt,source):priority9IReplyFor(prompt,source),prompt,source,lane);}
+// Stage 5: the operational text helpers are draft-only; certification and denial remain canonical.
+function priority9IJProtectedDraft(packet){
+  if(!packet||typeof packet!=="object")return false;
+  const lock=require("./privateOperatorBoundaryLock.js");
+  if(lock.isDeniedPacket(packet)||lock.isSignedPacket(packet))return true;
+  const seen=new WeakSet();
+  function walk(node,depth){
+    if(!node||typeof node!=="object"||Array.isArray(node)||seen.has(node)||depth>6)return false;
+    seen.add(node);
+    if(node.final===true||node.marionFinal===true||node.currentTurnBound===true||node.emit===false||node.awaitingMarion===true||node.recoverySuggested===true||typeof node.replySignature==="string"||typeof node.finalSignature==="string")return true;
+    return ["payload","finalEnvelope","result","packet","data","envelope","response"].some(k=>walk(node[k],depth+1));
+  }
+  return walk(packet,0);
+}
+function priority9IJEnvelopeDisciplinePacket(packet){if(priority9IJProtectedDraft(packet))return packet;if(marionLegacyProjectionProtected(packet))return packet;var prompt=priority9IJEnvelopePrompt(packet);var source=[prompt,priority9IJCollect(packet)].join(" ");var reply=priority9IJReadReply(packet);var lane=priority9IJShouldForceText(prompt,source,reply);if(!lane)return packet;return priority9IJApplyPacket(packet,lane==="9j"?priority9JReplyFor(prompt,source):priority9IReplyFor(prompt,source),prompt,source,lane);}
 var __priority9IJOriginalCreateMarionFinalEnvelope=typeof createMarionFinalEnvelope==="function"?createMarionFinalEnvelope:null;
 if(__priority9IJOriginalCreateMarionFinalEnvelope){createMarionFinalEnvelope=function priority9IJCreateMarionFinalEnvelope(input={}){return priority9IJEnvelopeDisciplinePacket(__priority9IJOriginalCreateMarionFinalEnvelope(input));};module.exports.createMarionFinalEnvelope=createMarionFinalEnvelope;}
 var __priority9IJOriginalAttachVisibleReplyAliases=typeof attachVisibleReplyAliases==="function"?attachVisibleReplyAliases:null;
@@ -1166,6 +1286,8 @@ function priority9IR2ApplyVisibleReply(output, reply, kind) {
   return out;
 }
 function priority9IR2DisciplineOutput(input, output) {
+  // Pressure shaping is draft-only; preserve canonical signed and denied packets.
+  if (priority9IJProtectedDraft(output)) return output;
   var text = priority9IR2ExtractText(input);
   var kind = priority9IR2PressureKind(text);
   if (!kind) return output;
@@ -1331,6 +1453,8 @@ function priority9IR2AApplyVisibleReply(output, reply, kind){
   return out;
 }
 function priority9IR2AAltPressureSpecificFinal(prompt, candidate){
+  // The same draft-only rule applies to the alternate pressure projection.
+  if (priority9IJProtectedDraft(candidate)) return candidate;
   var source=priority9IR2AExtractText(prompt);
   var kind=priority9IR2APressureKind(source);
   if(!kind) return candidate;
@@ -2160,7 +2284,7 @@ function marionPersonaVisibleReplyFromObject(value, depth, seen) {
   }
   return "";
 }
-function marionPersonaApplyToObject(value, prompt, sourceValue) {
+function marionPersonaApplyToObject(value, prompt, sourceValue) {if(marionLegacyProjectionProtected(value))return value;
   if (!value || typeof value !== "object") return value;
   const out = Array.isArray(value) ? value.slice() : Object.assign({}, value);
   const before = marionPersonaVisibleReplyFromObject(out, 0, new Set());
@@ -2186,7 +2310,7 @@ function marionPersonaApplyToObject(value, prompt, sourceValue) {
   });
   return out;
 }
-function marionPersonaApply(result, prompt, mode, sourceValue) {
+function marionPersonaApply(result, prompt, mode, sourceValue) {if(marionLegacyProjectionProtected(result))return result;
   const promptText = marionPersonaSafeStr(prompt) || marionPersonaDetectPromptFromValue(result, 0, new Set());
   if (typeof result === "string") return marionPersonaSanitizeVisible(result, promptText, sourceValue || result);
   if (!result || typeof result !== "object") {
@@ -2526,7 +2650,7 @@ function marionR3ApplyObject(value, prompt, sourceValue, depth, seen) {
   });
   return out;
 }
-function marionR3Apply(result, prompt, sourceValue) {
+function marionR3Apply(result, prompt, sourceValue) {if(marionLegacyProjectionProtected(result))return result;
   const promptText = marionR3Str(prompt) || marionR3DetectPrompt(result, 0, new Set()) || marionR3DetectPrompt(sourceValue, 0, new Set());
   if (typeof result === "string") return marionR3SanitizeVisible(result, promptText, sourceValue || result);
   if (!result || typeof result !== "object") {
@@ -2827,7 +2951,7 @@ function marionR4AttachAliases(target, reply, prompt, depth, seen) {
   }
   return target;
 }
-function marionR4ShapeResult(result, prompt, source, forceString) {
+function marionR4ShapeResult(result, prompt, source, forceString) {if(marionLegacyProjectionProtected(result))return result;
   const reply = typeof result === "string" ? result : marionR4Text(result && (result.directReply || result.reply || result.displayReply || result.publicReply || result.visibleReply || result.finalReply || result.text || result.message || result.answer || result.output || result.response));
   const promptText = marionR4Text(prompt || marionR4DetectPrompt(source || result, 0, new Set()));
   const shaped = marionR4ShapeReply(reply, promptText, source || result);
@@ -2851,8 +2975,8 @@ function marionR4WrapFunction(fn, name, forceString) {
   return wrapped;
 }
 try {
-  if (typeof priority9IReplyFor === "function" && !priority9IReplyFor.__marionPersonalityGreetingR4Patched) priority9IReplyFor = marionR4WrapFunction(priority9IReplyFor, "priority9IReplyFor", true);
-  if (typeof priority9IJReadReply === "function" && !priority9IJReadReply.__marionPersonalityGreetingR4Patched) priority9IJReadReply = marionR4WrapFunction(priority9IJReadReply, "priority9IJReadReply", true);
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
   if (typeof attachVisibleReplyAliases === "function" && !attachVisibleReplyAliases.__marionPersonalityGreetingR4Patched) attachVisibleReplyAliases = marionR4WrapFunction(attachVisibleReplyAliases, "attachVisibleReplyAliases", false);
   if (typeof createMarionFinalEnvelope === "function" && !createMarionFinalEnvelope.__marionPersonalityGreetingR4Patched) createMarionFinalEnvelope = marionR4WrapFunction(createMarionFinalEnvelope, "createMarionFinalEnvelope", false);
   if (typeof marionAdminConversationSafeReply === "function" && !marionAdminConversationSafeReply.__marionPersonalityGreetingR4Patched) marionAdminConversationSafeReply = marionR4WrapFunction(marionAdminConversationSafeReply, "marionAdminConversationSafeReply", true);
@@ -3099,7 +3223,7 @@ function marionR5AttachAliases(target, reply, prompt, depth, seen) {
   for (var i = 0; i < nested.length; i += 1) if (target[nested[i]] && typeof target[nested[i]] === "object") marionR5AttachAliases(target[nested[i]], text, promptText, level + 1, visited);
   return target;
 }
-function marionR5ShapeResult(result, prompt, source, forceString) {
+function marionR5ShapeResult(result, prompt, source, forceString) {if(marionLegacyProjectionProtected(result))return result;
   var reply = marionR5DirectReplyFrom(result);
   var promptText = marionR5Text(prompt || marionR5PromptFrom(source || result));
   var shaped = marionR5ShapeReply(reply, promptText, source || result);
@@ -3124,8 +3248,8 @@ try {
   if (typeof marionR4Fallback === "function") marionR4Fallback = function marionR5ReplacesR4Fallback(prompt, reply) { return marionR5Fallback(reply || prompt); };
   if (typeof marionR4SocialReply === "function") marionR4SocialReply = marionR5SocialReply;
   if (typeof marionR4ShapeReply === "function" && !marionR4ShapeReply.__marionPersonalitySocialCheckinR5Patched) marionR4ShapeReply = marionR5WrapFunction(marionR4ShapeReply, "marionR4ShapeReply", true);
-  if (typeof priority9IReplyFor === "function" && !priority9IReplyFor.__marionPersonalitySocialCheckinR5Patched) priority9IReplyFor = marionR5WrapFunction(priority9IReplyFor, "priority9IReplyFor", true);
-  if (typeof priority9IJReadReply === "function" && !priority9IJReadReply.__marionPersonalitySocialCheckinR5Patched) priority9IJReadReply = marionR5WrapFunction(priority9IJReadReply, "priority9IJReadReply", true);
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
+  // Stage 5: operational draft generation and alias reading must not invoke social presentation.
   if (typeof attachVisibleReplyAliases === "function" && !attachVisibleReplyAliases.__marionPersonalitySocialCheckinR5Patched) attachVisibleReplyAliases = marionR5WrapFunction(attachVisibleReplyAliases, "attachVisibleReplyAliases", false);
   if (typeof createMarionFinalEnvelope === "function" && !createMarionFinalEnvelope.__marionPersonalitySocialCheckinR5Patched) createMarionFinalEnvelope = marionR5WrapFunction(createMarionFinalEnvelope, "createMarionFinalEnvelope", false);
   if (typeof marionAdminConversationSafeReply === "function" && !marionAdminConversationSafeReply.__marionPersonalitySocialCheckinR5Patched) marionAdminConversationSafeReply = marionR5WrapFunction(marionAdminConversationSafeReply, "marionAdminConversationSafeReply", true);
@@ -3255,7 +3379,7 @@ function marionR6ClearVisible(target,reasonText){MARION_R6_VISIBLE_KEYS.forEach(
 function marionR6ApplyVisible(target,text,node){MARION_R6_VISIBLE_KEYS.forEach(function(k){target[k]=text;});target.directReply=text;target.reply=text;target.visibleReply=text;target.finalReply=text;target.publicReply=text;target.displayReply=text;target.text=text;target.message=text;target.response=text;target.answer=text;target.output=text;target.spokenText=text;target.speechText=text;var payload=marionR6Obj(target.payload);target.payload=Object.assign({},payload,{directReply:text,reply:text,visibleReply:text,finalReply:text,publicReply:text,displayReply:text,text:text,message:text,response:text,answer:text,output:text,spokenText:text,speechText:text});var finalEnvelope=marionR6Obj(target.finalEnvelope);target.finalEnvelope=Object.assign({},finalEnvelope,{directReply:text,reply:text,visibleReply:text,finalReply:text,publicReply:text,displayReply:text,text:text,message:text,response:text,answer:text,output:text,spokenText:text,speechText:text});target.personalityLayeringR6={version:MARION_PERSONALITY_LAYERING_R6_VERSION,active:true,node:node||"standard",visibleReplyAuthority:"marion_personality_layering_r6",humanFirst:true,oneQuestionMax:true,diagnosticOnlyTranscriptGate:true,futureComponents:MARION_R6_FUTURE_COMPONENTS};target.meta=Object.assign({},marionR6Obj(target.meta),{personalityLayeringR6:true,personalityLayeringR6Version:MARION_PERSONALITY_LAYERING_R6_VERSION,conversationNode:node||"standard",noAdminStatusInTranscript:true});target.noUserFacingDiagnostics=true;target.adminStatusTranscriptSuppressed=true;target.conversationalLayeringActive=true;target.futurePersonalityComponentsCarried=true;return target;}
 function marionR6SanitizeTranscriptItem(item,container){if(item==null)return item;if(typeof item==="string"){if(marionR6IsAdminStatusLine(item)||marionR6IsTelemetryLeak(item)){marionR6DiagnosticStore(container,item,"transcript_string");return null;}return item;}if(typeof item!=="object")return item;var out=Array.isArray(item)?item.slice():Object.assign({},item);var text=marionR6ReadVisible(out)||marionR6FirstText(out.content,out.body,out.value,out.line,out.entry);var role=marionR6Lower(out.role||out.speaker||out.author||out.source||out.guardian||"");if((/marion|admin|system|runtime/.test(role)||!role)&&(marionR6IsAdminStatusLine(text)||marionR6IsTelemetryLeak(text))){marionR6DiagnosticStore(container,text,"transcript_object");return null;}MARION_R6_VISIBLE_KEYS.forEach(function(k){if(marionR6IsAdminStatusLine(out[k])||marionR6IsTelemetryLeak(out[k]))out[k]="";});return out;}
 function marionR6SanitizeTranscriptContainers(target){if(!target||typeof target!=="object")return target;MARION_R6_TRANSCRIPT_KEYS.forEach(function(key){if(Array.isArray(target[key])){var clean=[];target[key].forEach(function(item){var next=marionR6SanitizeTranscriptItem(item,target);if(next!==null&&next!==undefined)clean.push(next);});target[key]=clean;}});["payload","finalEnvelope","marionFinal","meta","diagnostics","state","memory"].forEach(function(key){var child=target[key];if(child&&typeof child==="object"&&!Array.isArray(child))marionR6SanitizeTranscriptContainers(child);});return target;}
-function marionR6ShapeResult(result,prompt,forceString){var node=marionR6Intent(prompt);var forced=marionR6ReplyFor(prompt);if(typeof result==="string"){if(forced&&(node!=="standard"||marionR6IsWeakSocialAnswer(result)))return forced;if(marionR6IsAdminStatusLine(result)||marionR6IsTelemetryLeak(result))return "";return marionR6IsCommandFallback(result)?result.replace(/\b(?:Send|Tell me|Give me) the (?:next )?exact target\.?/gi,"").replace(/\bWhat should I focus on first\??/gi,"Do you want me to keep refining the greeting path?").trim():result;}
+function marionR6ShapeResult(result,prompt,forceString){if(marionLegacyProjectionProtected(result))return result;var node=marionR6Intent(prompt);var forced=marionR6ReplyFor(prompt);if(typeof result==="string"){if(forced&&(node!=="standard"||marionR6IsWeakSocialAnswer(result)))return forced;if(marionR6IsAdminStatusLine(result)||marionR6IsTelemetryLeak(result))return "";return marionR6IsCommandFallback(result)?result.replace(/\b(?:Send|Tell me|Give me) the (?:next )?exact target\.?/gi,"").replace(/\bWhat should I focus on first\??/gi,"Do you want me to keep refining the greeting path?").trim():result;}
 if(!result||typeof result!=="object")return forced||result;var out=Array.isArray(result)?result.slice():Object.assign({},result);marionR6SanitizeTranscriptContainers(out);var visible=marionR6ReadVisible(out);if(marionR6IsAdminStatusLine(visible)||marionR6IsTelemetryLeak(visible)){if(forced){return marionR6ApplyVisible(out,forced,node);}marionR6ClearVisible(out,visible);return out;}if(forced&&(node!=="standard"||marionR6IsWeakSocialAnswer(visible))){return marionR6ApplyVisible(out,forced,node);}if(visible&&marionR6IsCommandFallback(visible)){var replacement=visible.replace(/\b(?:Send|Tell me|Give me) the (?:next )?exact target\.?/gi,"").replace(/\bWhat should I focus on first\??/gi,"Do you want me to keep refining the greeting path?").trim();if(!replacement||marionR6IsWeakSocialAnswer(replacement))replacement=forced||marionR6GreetingReply(prompt||"Hello Marion");return marionR6ApplyVisible(out,replacement,node||"command_fallback_suppressed");}
 out.personalityLayeringR6=Object.assign({},marionR6Obj(out.personalityLayeringR6),{version:MARION_PERSONALITY_LAYERING_R6_VERSION,active:true,diagnosticOnlyTranscriptGate:true,futureComponents:MARION_R6_FUTURE_COMPONENTS});out.meta=Object.assign({},marionR6Obj(out.meta),{personalityLayeringR6:true,personalityLayeringR6Version:MARION_PERSONALITY_LAYERING_R6_VERSION,noAdminStatusInTranscript:true});return out;}
 function marionR6Wrap(fn,name,forceString){if(typeof fn!=="function"||fn.__marionPersonalityLayeringR6Patched)return fn;var wrapped=function marionPersonalityLayeringR6Wrapped(){var args=Array.prototype.slice.call(arguments);var prompt=marionR6PromptFromArgs(args);var result=fn.apply(this,args);if(result&&typeof result.then==="function")return result.then(function(res){return marionR6ShapeResult(res,prompt,forceString===true);});return marionR6ShapeResult(result,prompt,forceString===true);};try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_){}wrapped.__marionPersonalityLayeringR6Patched=true;return wrapped;}
@@ -3366,7 +3490,7 @@ function marionR7MakeTranscriptReply(text){return {role:"marion",speaker:"MARION
 function marionR7SanitizeTranscriptItem(item,container){if(item==null)return item;if(typeof item==="string"){if(marionR7IsAdminStatusLine(item)||marionR7IsTelemetryLeak(item)){marionR7DiagnosticStore(container,item,"transcript_string");return null;}return item;}if(typeof item!=="object")return item;var out=Array.isArray(item)?item.slice():Object.assign({},item);var text=marionR7ReadVisible(out)||marionR7FirstText(out.content,out.body,out.value,out.line,out.entry);var role=marionR7Lower(out.role||out.speaker||out.author||out.source||out.guardian||"");if((/marion|admin|system|runtime/.test(role)||!role)&&(marionR7IsAdminStatusLine(text)||marionR7IsTelemetryLeak(text))){marionR7DiagnosticStore(container,text,"transcript_object");return null;}MARION_R7_VISIBLE_KEYS.forEach(function(k){if(marionR7IsAdminStatusLine(out[k])||marionR7IsTelemetryLeak(out[k]))out[k]="";});return out;}
 function marionR7RepairTranscriptArray(arr,prompt,reply){var clean=marionR7Array(arr).filter(function(x){return x!==null&&x!==undefined;});if(!reply)return clean;var lastUser=-1,lastMarion=-1;for(var i=0;i<clean.length;i++){if(marionR7IsUserItem(clean[i]))lastUser=i;if(marionR7IsMarionItem(clean[i]))lastMarion=i;}if(lastUser>=0&&lastMarion<lastUser){clean.push(marionR7MakeTranscriptReply(reply));}return clean;}
 function marionR7SanitizeTranscriptContainers(target,prompt,reply,depth,seen){if(!target||typeof target!=="object")return target;var d=Number(depth)||0;if(d>5)return target;var s=seen||[];if(s.indexOf(target)>=0)return target;s=s.concat([target]);MARION_R7_TRANSCRIPT_KEYS.forEach(function(key){if(Array.isArray(target[key])){var tmp=[];target[key].forEach(function(item){var next=marionR7SanitizeTranscriptItem(item,target);if(next!==null&&next!==undefined)tmp.push(next);});target[key]=marionR7RepairTranscriptArray(tmp,prompt,reply);}});MARION_R7_CONTAINER_KEYS.forEach(function(key){var child=target[key];if(child&&typeof child==="object"&&!Array.isArray(child))marionR7SanitizeTranscriptContainers(child,prompt,reply,d+1,s);});return target;}
-function marionR7ShapeResult(result,prompt,forceString){var promptText=marionR7Str(prompt)||marionR7ExtractPromptText(result,0,[]);var node=marionR7Intent(promptText);var visible=marionR7ReadVisible(result);var statusLike=marionR7IsAdminStatusLine(visible)||marionR7IsTelemetryLeak(visible)||(typeof result==="string"&&(marionR7IsAdminStatusLine(result)||marionR7IsTelemetryLeak(result)));var forced=marionR7ReplyFor(promptText,statusLike?"status_recovery":"");if(typeof result==="string"){if(statusLike)return forced||"";if(forced&&(node!=="standard"||marionR7IsWeakSocialAnswer(result)))return forced;if(marionR7IsCommandFallback(result)){var cleaned=result.replace(/\b(?:Send|Tell me|Give me) the (?:next )?exact target\.?/gi,"").replace(/\bWhat should I focus on first\??/gi,"Do you want me to keep refining the greeting path?").trim();return (!cleaned||marionR7IsWeakSocialAnswer(cleaned))?(forced||marionR7ReplyFor(promptText,"empty_recovery")):marionR7QuestionLimit(cleaned);}return result;}
+function marionR7ShapeResult(result,prompt,forceString){if(marionLegacyProjectionProtected(result))return result;var promptText=marionR7Str(prompt)||marionR7ExtractPromptText(result,0,[]);var node=marionR7Intent(promptText);var visible=marionR7ReadVisible(result);var statusLike=marionR7IsAdminStatusLine(visible)||marionR7IsTelemetryLeak(visible)||(typeof result==="string"&&(marionR7IsAdminStatusLine(result)||marionR7IsTelemetryLeak(result)));var forced=marionR7ReplyFor(promptText,statusLike?"status_recovery":"");if(typeof result==="string"){if(statusLike)return forced||"";if(forced&&(node!=="standard"||marionR7IsWeakSocialAnswer(result)))return forced;if(marionR7IsCommandFallback(result)){var cleaned=result.replace(/\b(?:Send|Tell me|Give me) the (?:next )?exact target\.?/gi,"").replace(/\bWhat should I focus on first\??/gi,"Do you want me to keep refining the greeting path?").trim();return (!cleaned||marionR7IsWeakSocialAnswer(cleaned))?(forced||marionR7ReplyFor(promptText,"empty_recovery")):marionR7QuestionLimit(cleaned);}return result;}
   if(!result||typeof result!=="object")return forced||result;
   var out=Array.isArray(result)?result.slice():Object.assign({},result);var reply=forced;var outVisible=marionR7ReadVisible(out);var weak=marionR7IsWeakSocialAnswer(outVisible);if(!reply&&(statusLike||weak))reply=marionR7ReplyFor(promptText,statusLike?"status_recovery":"empty_recovery");marionR7SanitizeTranscriptContainers(out,promptText,reply,0,[]);outVisible=marionR7ReadVisible(out);if(marionR7IsAdminStatusLine(outVisible)||marionR7IsTelemetryLeak(outVisible)){marionR7DiagnosticStore(out,outVisible,"visible_status_replaced");marionR7ClearVisible(out,outVisible);outVisible="";}
   if(reply&&(node!=="standard"||weak||statusLike||!outVisible||marionR7IsCommandFallback(outVisible)))return marionR7ApplyVisible(out,reply,node||"status_recovery");
@@ -3696,7 +3820,7 @@ function marionR89SanitizeTranscripts(target,reply,depth,seen){
   });
   return target;
 }
-function marionR89Shape(result,prompt,forceString){
+function marionR89Shape(result,prompt,forceString){if(marionLegacyProjectionProtected(result))return result;
   var promptText=marionR89Str(prompt)||marionR89ExtractPrompt(result,0,[]);
   var node=marionR89Intent(promptText);
   var visible=marionR89ReadVisible(result);
@@ -3816,7 +3940,7 @@ try{
     return [pick(open),pick(mid),pick(q)].filter(Boolean).join(" ");
   }
   function packet(prompt,reason){var k=node(prompt);var r=reply(prompt,k);return {ok:true,final:true,handled:true,responseFinalized:true,stage:"marion_presence_route_boundary_r12",reason:"",failopenReason:reason||"presence_route_timeout_boundary",source:"marion_presence_route_boundary_r12",guardian:"marion",guardianMode:"marion",directReply:r,visibleReply:r,finalReply:r,publicReply:r,displayReply:r,reply:r,response:r,text:r,message:r,spokenText:r,speechText:r,noUserFacingDiagnostics:true,adminStatusTranscriptSuppressed:true,conversationalLayeringActive:true,presenceRouteBoundaryR12:{version:VERSION,active:true,node:k,timeoutBoundary:true,suppressAndReplace:true,deepeningLayer:true},diagnostics:{userVisible:false,diagnosticOnly:true,failopenReason:reason||"presence_route_timeout_boundary"},meta:{conversationNode:k,presenceRouteBoundaryR12:true,deepeningLayerR13:true,oneQuestionMax:true}};}
-  function apply(target,prompt,reason){var p=s(prompt)||extract(target);var k=node(p);var vis=readVisible(target);var must=k!=="standard"||!vis||BAD.test(vis)||WEAK.test(vis); if(typeof target==="string")return must?reply(p,k):target; if(!target||typeof target!=="object")return must?packet(p,reason):target; var out=Array.isArray(target)?target.slice():Object.assign({},target); if(must){var pk=packet(p,reason);VISIBLE.forEach(function(key){out[key]=pk[key]||pk.directReply;});out.ok=true;out.final=true;out.handled=true;out.responseFinalized=true;out.noUserFacingDiagnostics=true;out.adminStatusTranscriptSuppressed=true;out.conversationalLayeringActive=true;out.presenceRouteBoundaryR12=pk.presenceRouteBoundaryR12;out.diagnostics=Object.assign({},obj(out.diagnostics),pk.diagnostics);out.meta=Object.assign({},obj(out.meta),pk.meta);if(out.finalEnvelope&&typeof out.finalEnvelope==="object")VISIBLE.forEach(function(key){out.finalEnvelope[key]=pk.directReply;});if(out.payload&&typeof out.payload==="object")VISIBLE.forEach(function(key){out.payload[key]=pk.directReply;});}
+  function apply(target,prompt,reason){if(marionLegacyProjectionProtected(target))return target;var p=s(prompt)||extract(target);var k=node(p);var vis=readVisible(target);var must=k!=="standard"||!vis||BAD.test(vis)||WEAK.test(vis); if(typeof target==="string")return must?reply(p,k):target; if(!target||typeof target!=="object")return must?packet(p,reason):target; var out=Array.isArray(target)?target.slice():Object.assign({},target); if(must){var pk=packet(p,reason);VISIBLE.forEach(function(key){out[key]=pk[key]||pk.directReply;});out.ok=true;out.final=true;out.handled=true;out.responseFinalized=true;out.noUserFacingDiagnostics=true;out.adminStatusTranscriptSuppressed=true;out.conversationalLayeringActive=true;out.presenceRouteBoundaryR12=pk.presenceRouteBoundaryR12;out.diagnostics=Object.assign({},obj(out.diagnostics),pk.diagnostics);out.meta=Object.assign({},obj(out.meta),pk.meta);if(out.finalEnvelope&&typeof out.finalEnvelope==="object")VISIBLE.forEach(function(key){out.finalEnvelope[key]=pk.directReply;});if(out.payload&&typeof out.payload==="object")VISIBLE.forEach(function(key){out.payload[key]=pk.directReply;});}
     return out;}
   function promptFromArgs(args,res){for(var i=0;i<args.length;i++){var g=extract(args[i]);if(g)return g;}return extract(res);}
   function wrap(fn,name){if(typeof fn!=="function"||fn.__marionPresenceRouteBoundaryR12)return fn;var wrapped=function(){var self=this,args=Array.prototype.slice.call(arguments),p=promptFromArgs(args),k=node(p),light=k!=="standard"&&k!=="unknown";try{var out=fn.apply(self,args);if(out&&typeof out.then==="function"){if(light){return Promise.race([out.then(function(v){return apply(v,p,"resolved_shape");}).catch(function(){return packet(p,"promise_exception_failopen");}),new Promise(function(resolve){setTimeout(function(){resolve(packet(p,"promise_timeout_failopen"));},1400);})]);}return out.then(function(v){return apply(v,p,"resolved_shape");});}return apply(out,p,"sync_shape");}catch(e){if(light)return packet(p,"throw_failopen");throw e;}};try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_){}wrapped.__marionPresenceRouteBoundaryR12=true;return wrapped;}
@@ -3891,6 +4015,7 @@ try{
   }
   function setField(o,k,v,p){if(typeof o[k]==="string")o[k]=naturalize(o[k],p);else if(v&&typeof v==="string")o[k]=naturalize(v,p);}
   function apply(obj,prompt){
+    if(marionLegacyProjectionProtected(obj))return obj;
     if(!O(obj))return obj;
     if(obj.__marionToneNaturalizationR15===true)return obj;
     var p=S(prompt)||promptOf(obj), k=kind(p), r=O(obj.result)?obj.result:null, fe=O(obj.finalEnvelope)?obj.finalEnvelope:(r&&O(r.finalEnvelope)?r.finalEnvelope:null), meta=O(obj.meta)?obj.meta:(r&&O(r.meta)?r.meta:null);
@@ -3924,17 +4049,17 @@ try{
 /* MARION_TONE_NATURALIZATION_R15_END */
 
 /* R17A: emotional continuity + natural continuation + response variation */
-(function(){try{const V="MARION-R17A-EMOTIONAL-CONTINUITY-NATURAL-CONTINUATION-VARIATION";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|exact\s+recall|softer\s+(wording|voice)|deployment|compression|machiner|scaffold|patch|last check held|retest|next line|next reply|varied/i;let LR="",LK="";function K(p){p=N(p);if(/still there|are you there|you there|with me|connected|freeze|dead air/.test(p))return"presence";if(/passed|pass/.test(p))return"pass";if(/what were we fixing|where were we/.test(p))return"ask";if(/next steps|^next$/.test(p))return"next";if(/continue|keep going/.test(p))return"go";if(/frustr|stuck|annoyed|tired|robotic|stiff|not natural/.test(p))return"repair";if(/how are you|how you doing|hows it going/.test(p))return"check";return""}const B={presence:["I'm here, Mac.","Right here, Mac.","I'm here. That pause is handled."],pass:["Good. That held, Mac.","Good. We can keep moving.","Good. I'm still with the thread."],ask:["We were tightening short replies, Mac. They need to stay clear and connected.","We were making short prompts carry the same thread without repeating.","The work is short replies, Mac: clear and connected."],next:["Next, we keep the short replies connected to the work.","Next, we move one step forward and keep the thread intact.","Next, we check that the answer stays specific."],go:["Let's keep going, Mac. I'll carry the thread forward.","We can continue from here. I'll stay with the same work.","Keep going. I'll stay specific and connected."],repair:["I hear you, Mac. I'll keep it steady.","You're right. I'll keep it cleaner.","I'm with you. We'll keep the thread intact."],check:["I'm good, Mac.","I'm clear.","Steady, Mac."],def:["I'm here, Mac. Let's keep moving.","Still with you, Mac. We'll keep it clear.","I'm with the thread, Mac."]};function P(k){const a=B[k]||B.def;let r=a[Math.random()*a.length|0],i=0;while((N(r)===N(LR)||k===LK&&i<1)&&i++<a.length)r=a[(a.indexOf(r)+1)%a.length];LR=r;LK=k;return r}function R(p){return P(K(p)||"def")}function C(v,p){let s=T(v);if(!s||BAD.test(s)||N(s)===N(LR))s=R(p);if(BAD.test(s))s="I'm here, Mac. Let's keep moving.";LR=s;return s}function O(o,p){if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer"].forEach(k=>{if(typeof x[k]==="string")x[k]=C(x[k],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(k=>{if(x[k]&&typeof x[k]==="object")x[k]=O(x[k],p)});x.meta=Object.assign({},x.meta||{},{r17aContinuity:true,emotionalContinuity:true,naturalContinuation:true,responseVariation:true});return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR17A)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR17A",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R17A_CONTINUITY_VERSION=V;module.exports.marionR17AApply=O;module.exports.marionR17AReply=function(p){return R(p)}}}}catch(_){}})();
+(function(){try{const V="MARION-R17A-EMOTIONAL-CONTINUITY-NATURAL-CONTINUATION-VARIATION";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|exact\s+recall|softer\s+(wording|voice)|deployment|compression|machiner|scaffold|patch|last check held|retest|next line|next reply|varied/i;let LR="",LK="";function K(p){p=N(p);if(/still there|are you there|you there|with me|connected|freeze|dead air/.test(p))return"presence";if(/passed|pass/.test(p))return"pass";if(/what were we fixing|where were we/.test(p))return"ask";if(/next steps|^next$/.test(p))return"next";if(/continue|keep going/.test(p))return"go";if(/frustr|stuck|annoyed|tired|robotic|stiff|not natural/.test(p))return"repair";if(/how are you|how you doing|hows it going/.test(p))return"check";return""}const B={presence:["I'm here, Mac.","Right here, Mac.","I'm here. That pause is handled."],pass:["Good. That held, Mac.","Good. We can keep moving.","Good. I'm still with the thread."],ask:["We were tightening short replies, Mac. They need to stay clear and connected.","We were making short prompts carry the same thread without repeating.","The work is short replies, Mac: clear and connected."],next:["Next, we keep the short replies connected to the work.","Next, we move one step forward and keep the thread intact.","Next, we check that the answer stays specific."],go:["Let's keep going, Mac. I'll carry the thread forward.","We can continue from here. I'll stay with the same work.","Keep going. I'll stay specific and connected."],repair:["I hear you, Mac. I'll keep it steady.","You're right. I'll keep it cleaner.","I'm with you. We'll keep the thread intact."],check:["I'm good, Mac.","I'm clear.","Steady, Mac."],def:["I'm here, Mac. Let's keep moving.","Still with you, Mac. We'll keep it clear.","I'm with the thread, Mac."]};function P(k){const a=B[k]||B.def;let r=a[Math.random()*a.length|0],i=0;while((N(r)===N(LR)||k===LK&&i<1)&&i++<a.length)r=a[(a.indexOf(r)+1)%a.length];LR=r;LK=k;return r}function R(p){return P(K(p)||"def")}function C(v,p){let s=T(v);if(!s||BAD.test(s)||N(s)===N(LR))s=R(p);if(BAD.test(s))s="I'm here, Mac. Let's keep moving.";LR=s;return s}function O(o,p){if(marionLegacyProjectionProtected(o))return o;if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer"].forEach(k=>{if(typeof x[k]==="string")x[k]=C(x[k],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(k=>{if(x[k]&&typeof x[k]==="object")x[k]=O(x[k],p)});x.meta=Object.assign({},x.meta||{},{r17aContinuity:true,emotionalContinuity:true,naturalContinuation:true,responseVariation:true});return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR17A)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR17A",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R17A_CONTINUITY_VERSION=V;module.exports.marionR17AApply=O;module.exports.marionR17AReply=function(p){return R(p)}}}}catch(_){}})();
 
 /* R17B: conversation pacing + micro-personality + long-session coherence */
-(function(){try{const V="MARION-R17B-PACING-MICROPERSONALITY-LONG-COHERENCE";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|exact\s+recall|softer\s+(wording|voice)|deployment|compression|machiner|scaffold|patch|last check held|retest|next line|next reply|varied/i;let LR="",LK="",TC=0;function K(p){p=N(p);if(/still there|are you there|you there|with me|connected|freeze|dead air/.test(p))return"presence";if(/pass|passed/.test(p))return"pass";if(/what were we fixing|where were we|pacing|personality|coherence|long session/.test(p))return"ask";if(/next steps|^next$/.test(p))return"next";if(/continue|keep going/.test(p))return"go";if(/frustr|stuck|annoyed|tired|robotic|stiff|not natural/.test(p))return"repair";if(/how are you|how you doing|hows it going/.test(p))return"check";return""}const B={presence:["Right here, Mac. I've got the thread.","I'm here. We're still on it.","Still with you, Mac."],pass:["Good. That held. We'll keep the rhythm steady.","Good, Mac. The lock is holding.","Good. We can move forward without changing the baseline."],ask:["Same lane, Mac: pacing, personality, and staying coherent.","We're keeping Marion paced, familiar, and steady across the run.","We're making the conversation feel less mechanical without loosening the locks."],next:["Next, we run the flow longer and watch whether the tone stays steady.","Next, we keep moving through a longer run and check the rhythm.","Next, we make sure the conversation stays clear without flattening out."],go:["Let's keep going. I'll carry the same thread without rushing it.","We can continue from here; I'll stay close to the work.","I'm with you. I'll keep the pace steady."],repair:["I know, Mac. This has been a long run; I'll keep it clean and steady.","You're right to want this locked. I'll keep the tone grounded.","I'm with you. We'll keep the thread intact and tighten only what needs it."],check:["I'm good, Mac.","I'm clear.","Steady, Mac."],def:["I'm here, Mac. Let's keep moving.","Still with you, Mac. We'll keep it clear.","I'm with the thread, Mac."]};function P(k){const a=B[k]||B.def;let r=a[TC++%a.length],i=0;while((N(r)===N(LR)||k===LK&&i<1)&&i++<a.length)r=a[(a.indexOf(r)+1)%a.length];LR=r;LK=k;return r}function R(p){return P(K(p)||"def")}function C(v,p){let s=T(v);if(!s||BAD.test(s)||N(s)===N(LR))s=R(p);if(BAD.test(s))s="I'm here, Mac. Let's keep moving.";LR=s;return s}function O(o,p){if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer"].forEach(k=>{if(typeof x[k]==="string")x[k]=C(x[k],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(k=>{if(x[k]&&typeof x[k]==="object")x[k]=O(x[k],p)});x.meta=Object.assign({},x.meta||{},{r17bContinuity:true,conversationPacing:true,microPersonality:true,longSessionCoherence:true,turnRhythm:LK||"steady"});return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR17B)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR17B",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R17B_COHERENCE_VERSION=V;module.exports.marionR17BApply=O;module.exports.marionR17BReply=function(p){return R(p)}}}}catch(_){}})();
+(function(){try{const V="MARION-R17B-PACING-MICROPERSONALITY-LONG-COHERENCE";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|exact\s+recall|softer\s+(wording|voice)|deployment|compression|machiner|scaffold|patch|last check held|retest|next line|next reply|varied/i;let LR="",LK="",TC=0;function K(p){p=N(p);if(/still there|are you there|you there|with me|connected|freeze|dead air/.test(p))return"presence";if(/pass|passed/.test(p))return"pass";if(/what were we fixing|where were we|pacing|personality|coherence|long session/.test(p))return"ask";if(/next steps|^next$/.test(p))return"next";if(/continue|keep going/.test(p))return"go";if(/frustr|stuck|annoyed|tired|robotic|stiff|not natural/.test(p))return"repair";if(/how are you|how you doing|hows it going/.test(p))return"check";return""}const B={presence:["Right here, Mac. I've got the thread.","I'm here. We're still on it.","Still with you, Mac."],pass:["Good. That held. We'll keep the rhythm steady.","Good, Mac. The lock is holding.","Good. We can move forward without changing the baseline."],ask:["Same lane, Mac: pacing, personality, and staying coherent.","We're keeping Marion paced, familiar, and steady across the run.","We're making the conversation feel less mechanical without loosening the locks."],next:["Next, we run the flow longer and watch whether the tone stays steady.","Next, we keep moving through a longer run and check the rhythm.","Next, we make sure the conversation stays clear without flattening out."],go:["Let's keep going. I'll carry the same thread without rushing it.","We can continue from here; I'll stay close to the work.","I'm with you. I'll keep the pace steady."],repair:["I know, Mac. This has been a long run; I'll keep it clean and steady.","You're right to want this locked. I'll keep the tone grounded.","I'm with you. We'll keep the thread intact and tighten only what needs it."],check:["I'm good, Mac.","I'm clear.","Steady, Mac."],def:["I'm here, Mac. Let's keep moving.","Still with you, Mac. We'll keep it clear.","I'm with the thread, Mac."]};function P(k){const a=B[k]||B.def;let r=a[TC++%a.length],i=0;while((N(r)===N(LR)||k===LK&&i<1)&&i++<a.length)r=a[(a.indexOf(r)+1)%a.length];LR=r;LK=k;return r}function R(p){return P(K(p)||"def")}function C(v,p){let s=T(v);if(!s||BAD.test(s)||N(s)===N(LR))s=R(p);if(BAD.test(s))s="I'm here, Mac. Let's keep moving.";LR=s;return s}function O(o,p){if(marionLegacyProjectionProtected(o))return o;if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer"].forEach(k=>{if(typeof x[k]==="string")x[k]=C(x[k],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(k=>{if(x[k]&&typeof x[k]==="object")x[k]=O(x[k],p)});x.meta=Object.assign({},x.meta||{},{r17bContinuity:true,conversationPacing:true,microPersonality:true,longSessionCoherence:true,turnRhythm:LK||"steady"});return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR17B)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR17B",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R17B_COHERENCE_VERSION=V;module.exports.marionR17BApply=O;module.exports.marionR17BReply=function(p){return R(p)}}}}catch(_){}})();
 
 /* R17C: full regression consolidation + parity + long-session stress guard */
-(function(){try{const V="MARION-R17C-STABILITY + R18AB-AI-CYBER-CONSOLIDATION";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|exact\s+recall|softer\s+(wording|voice)|deployment|compression|machiner|scaffold|patch|last check held|retest|next line|next reply|varied/i;let LR="",LK="",TC=0,H=[];function K(p){p=N(p);if(/still there|are you there|you there|with me|connected|freeze|dead air/.test(p))return"presence";if(/pass|passed|locked/.test(p))return"pass";if(/what were we fixing|where were we|stability|regression|parity|baseline|stress/.test(p))return"ask";if(/next steps|^next$/.test(p))return"next";if(/continue|keep going/.test(p))return"go";if(/frustr|stuck|annoyed|tired|robotic|stiff|not natural/.test(p))return"repair";return"steady"}const B={presence:["Right here, Mac. I've got the thread.","I'm here. We're still steady.","Still with you, Mac."],pass:["Good. That held. We'll keep the baseline steady.","Good, Mac. The lock is holding.","Good. We can move forward without changing the baseline."],ask:["Same baseline, Mac: anti-repeat, continuity, pacing, and coherence.","We're consolidating the locked behavior so it holds across longer runs.","The work is stability now: no regressions, no leaks, no repeated fallbacks."],next:["Next, we stress the same flow and make sure the baseline holds.","Next, we check parity and long-run stability without changing the voice.","Next, we keep the locked behavior steady across the run."],go:["Let's keep going. I'll carry the same thread without rushing it.","We can continue from here; I'll stay close to the work.","I'm with you. I'll keep the baseline steady."],repair:["I know, Mac. This needs to stay locked; I'll keep it clean and steady.","You're right to hold the line. I'll keep the tone grounded.","I'm with you. We'll keep the baseline intact."],steady:["I'm here, Mac. Let's keep moving.","Still with you, Mac. We'll keep it clear.","I'm with the thread, Mac."]};function P(k){const a=B[k]||B.steady;let r=a[TC++%a.length],i=0;while((H.includes(N(r))||N(r)===N(LR)||k===LK&&i<1)&&i++<a.length)r=a[(a.indexOf(r)+1)%a.length];LR=r;LK=k;H.push(N(r));if(H.length>12)H.shift();return r}function R(p){return P(K(p))}function C(v,p){let s=T(v),n=N(s);if(!s||BAD.test(s)||H.includes(n)||n===N(LR))s=R(p);if(BAD.test(s))s="I'm here, Mac. Let's keep moving.";H.push(N(s));if(H.length>12)H.shift();LR=s;return s}function O(o,p){if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer","spokenText"].forEach(k=>{if(typeof x[k]==="string")x[k]=C(x[k],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(k=>{if(x[k]&&typeof x[k]==="object")x[k]=O(x[k],p)});x.meta=Object.assign({},x.meta||{},{r17cStability:true,fullRegressionConsolidation:true,voiceTextParity:true,longSessionStressGuard:true,finalBaseline:"r16m-r17b"});return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR17C)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR17C",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","runAffectEngine","rememberTurn","getGuardianMemory","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R17C_STABILITY_VERSION=V;module.exports.marionR17CApply=O;module.exports.marionR17CReply=function(p){return R(p)}}}}catch(_){}})();
+(function(){try{const V="MARION-R17C-STABILITY + R18AB-AI-CYBER-CONSOLIDATION";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|exact\s+recall|softer\s+(wording|voice)|deployment|compression|machiner|scaffold|patch|last check held|retest|next line|next reply|varied/i;let LR="",LK="",TC=0,H=[];function K(p){p=N(p);if(/still there|are you there|you there|with me|connected|freeze|dead air/.test(p))return"presence";if(/pass|passed|locked/.test(p))return"pass";if(/what were we fixing|where were we|stability|regression|parity|baseline|stress/.test(p))return"ask";if(/next steps|^next$/.test(p))return"next";if(/continue|keep going/.test(p))return"go";if(/frustr|stuck|annoyed|tired|robotic|stiff|not natural/.test(p))return"repair";return"steady"}const B={presence:["Right here, Mac. I've got the thread.","I'm here. We're still steady.","Still with you, Mac."],pass:["Good. That held. We'll keep the baseline steady.","Good, Mac. The lock is holding.","Good. We can move forward without changing the baseline."],ask:["Same baseline, Mac: anti-repeat, continuity, pacing, and coherence.","We're consolidating the locked behavior so it holds across longer runs.","The work is stability now: no regressions, no leaks, no repeated fallbacks."],next:["Next, we stress the same flow and make sure the baseline holds.","Next, we check parity and long-run stability without changing the voice.","Next, we keep the locked behavior steady across the run."],go:["Let's keep going. I'll carry the same thread without rushing it.","We can continue from here; I'll stay close to the work.","I'm with you. I'll keep the baseline steady."],repair:["I know, Mac. This needs to stay locked; I'll keep it clean and steady.","You're right to hold the line. I'll keep the tone grounded.","I'm with you. We'll keep the baseline intact."],steady:["I'm here, Mac. Let's keep moving.","Still with you, Mac. We'll keep it clear.","I'm with the thread, Mac."]};function P(k){const a=B[k]||B.steady;let r=a[TC++%a.length],i=0;while((H.includes(N(r))||N(r)===N(LR)||k===LK&&i<1)&&i++<a.length)r=a[(a.indexOf(r)+1)%a.length];LR=r;LK=k;H.push(N(r));if(H.length>12)H.shift();return r}function R(p){return P(K(p))}function C(v,p){let s=T(v),n=N(s);if(!s||BAD.test(s)||H.includes(n)||n===N(LR))s=R(p);if(BAD.test(s))s="I'm here, Mac. Let's keep moving.";H.push(N(s));if(H.length>12)H.shift();LR=s;return s}function O(o,p){if(marionLegacyProjectionProtected(o))return o;if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer","spokenText"].forEach(k=>{if(typeof x[k]==="string")x[k]=C(x[k],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(k=>{if(x[k]&&typeof x[k]==="object")x[k]=O(x[k],p)});x.meta=Object.assign({},x.meta||{},{r17cStability:true,fullRegressionConsolidation:true,voiceTextParity:true,longSessionStressGuard:true,finalBaseline:"r16m-r17b"});return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR17C)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR17C",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","runAffectEngine","rememberTurn","getGuardianMemory","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R17C_STABILITY_VERSION=V;module.exports.marionR17CApply=O;module.exports.marionR17CReply=function(p){return R(p)}}}}catch(_){}})();
 
 
 /* R18A/R18B: AI domain adaptability + cybersecurity protective protocol foundation */
-(function(){try{const V="MARION-R18AB-AI-CYBER-PROTECTION";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}function D(v){v=N(v);return{ai:/\b(ai|artificial intelligence|model|reasoning|agent|automation|adaptive|intelligence|llm|machine learning)\b/.test(v),cyber:/\b(cyber|security|protect|identity|permission|access|token|secret|auth|authentication|authorization|least privilege|risk|threat|anomaly|credential)\b/.test(v)}}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|deployment|compression|machiner|scaffold|patch|retest|next line|next reply|varied/i;let LR="",H=[];function R(k){return k.cyber?"Cyber lane active. I’ll protect identity, access, secrets, and require explicit approval before sensitive action.":k.ai?"AI lane active, Mac. I’ll assess goal, context, data, risk, and next move.":"I’m here, Mac. We’ll keep the baseline steady."}function C(v,p){let s=T(v),n=N(s),k=D([p,s].join(" "));if(!s||BAD.test(s)||H.includes(n)||n===N(LR))s=R(k);if(BAD.test(s))s="I’m here, Mac. We’ll keep it clean.";LR=s;H.push(N(s));if(H.length>14)H.shift();return s}function M(x,k){return Object.assign({},x||{},{r18aAIDomainAdaptability:!!k.ai,r18bCyberProtectiveProtocol:!!k.cyber,aiAssessmentFrame:k.ai?"goal_context_data_risk_next_move":"baseline",cybersecurityBoundary:k.cyber?"identity_access_secret_approval":"baseline",macScoped:true,leastPrivilege:true,explicitConfirmationRequired:!!k.cyber,noCovertMonitoring:true,noAutonomousEnforcement:true,noPunitiveAction:true,secretRedaction:true,baselinePreserved:"r16m-r17c"})}function O(o,p){const k=D([p,JSON.stringify(o&&typeof o==="object"?M({},{}):{})].join(" "));if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer","spokenText"].forEach(a=>{if(typeof x[a]==="string")x[a]=C(x[a],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(a=>{if(x[a]&&typeof x[a]==="object")x[a]=O(x[a],p)});x.meta=M(x.meta,k);x.r18AIDomainAdaptability=!!k.ai;x.r18CybersecurityProtectiveProtocol=!!k.cyber;x.aiAssessmentFrame=x.aiAssessmentFrame||(k.ai?"goal_context_data_risk_next_move":"baseline");x.protectiveBoundary=x.protectiveBoundary||{macScoped:true,leastPrivilege:true,explicitConfirmationRequired:!!k.cyber,noCovertMonitoring:true,noAutonomousEnforcement:true,secretRedaction:true};return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query||v.command;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR18AB)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR18AB",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","runAffectEngine","rememberTurn","getGuardianMemory","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R18AB_AI_CYBER_VERSION=V;module.exports.marionR18ABApply=O;module.exports.marionR18ABClassify=D}}}catch(_){}})();
+(function(){try{const V="MARION-R18AB-AI-CYBER-PROTECTION";function T(v){return v==null?"":String(v).replace(/\s+/g," ").trim()}function N(v){return T(v).toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim()}function D(v){v=N(v);return{ai:/\b(ai|artificial intelligence|model|reasoning|agent|automation|adaptive|intelligence|llm|machine learning)\b/.test(v),cyber:/\b(cyber|security|protect|identity|permission|access|token|secret|auth|authentication|authorization|least privilege|risk|threat|anomaly|credential)\b/.test(v)}}const BAD=/reference\s*blocker|runtime\s*auth|server[_ -]?error|runtime[_ -]?error|runtime route|referenceerror|not defined|cannot access|http\s*\d{3}|text console|short-lived|master token|admin session|stateSpine|finalEnvelope|runtimeTelemetry|routeKind=|exact target|focus on first|diagnostic|priority\s*\d|last clean|wrapper|\br\d+[a-z]?\b|test[- ]?(state|carry)|phase[- ]?(tag|stack|carry|named)|leak clean|deployment|compression|machiner|scaffold|patch|retest|next line|next reply|varied/i;let LR="",H=[];function R(k){return k.cyber?"Cyber lane active. I’ll protect identity, access, secrets, and require explicit approval before sensitive action.":k.ai?"AI lane active, Mac. I’ll assess goal, context, data, risk, and next move.":"I’m here, Mac. We’ll keep the baseline steady."}function C(v,p){let s=T(v),n=N(s),k=D([p,s].join(" "));if(!s||BAD.test(s)||H.includes(n)||n===N(LR))s=R(k);if(BAD.test(s))s="I’m here, Mac. We’ll keep it clean.";LR=s;H.push(N(s));if(H.length>14)H.shift();return s}function M(x,k){return Object.assign({},x||{},{r18aAIDomainAdaptability:!!k.ai,r18bCyberProtectiveProtocol:!!k.cyber,aiAssessmentFrame:k.ai?"goal_context_data_risk_next_move":"baseline",cybersecurityBoundary:k.cyber?"identity_access_secret_approval":"baseline",macScoped:true,leastPrivilege:true,explicitConfirmationRequired:!!k.cyber,noCovertMonitoring:true,noAutonomousEnforcement:true,noPunitiveAction:true,secretRedaction:true,baselinePreserved:"r16m-r17c"})}function O(o,p){if(marionLegacyProjectionProtected(o))return o;const k=D([p,JSON.stringify(o&&typeof o==="object"?M({},{}):{})].join(" "));if(typeof o==="string")return C(o,p);if(!o||typeof o!=="object")return o;const x=Array.isArray(o)?o.slice():Object.assign({},o);["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer","spokenText"].forEach(a=>{if(typeof x[a]==="string")x[a]=C(x[a],p)});["finalEnvelope","marionFinal","result","payload","data","packet","synthesis","envelope"].forEach(a=>{if(x[a]&&typeof x[a]==="object")x[a]=O(x[a],p)});x.meta=M(x.meta,k);x.r18AIDomainAdaptability=!!k.ai;x.r18CybersecurityProtectiveProtocol=!!k.cyber;x.aiAssessmentFrame=x.aiAssessmentFrame||(k.ai?"goal_context_data_risk_next_move":"baseline");x.protectiveBoundary=x.protectiveBoundary||{macScoped:true,leastPrivilege:true,explicitConfirmationRequired:!!k.cyber,noCovertMonitoring:true,noAutonomousEnforcement:true,secretRedaction:true};return x}function GP(a){a=Array.prototype.slice.call(a||[]);for(const v of a){if(typeof v==="string"&&v.trim())return v;if(v&&typeof v==="object"){const p=v.prompt||v.input||v.text||v.message||v.userText||v.query||v.command;if(p)return p}}return""}function W(fn){if(typeof fn!=="function"||fn.__marionR18AB)return fn;const w=function(){const p=GP(arguments);const r=fn.apply(this,arguments);return r&&typeof r.then==="function"?r.then(x=>O(x,p)):O(r,p)};Object.defineProperty(w,"__marionR18AB",{value:true});return w}if(typeof module!=="undefined"&&module.exports){const names=["composeMarionResponse","compose","buildReply","routeMarion","createMarionFinalEnvelope","attachVisibleReplyAliases","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","handle","process","run","handler","safeResponse","buildResponse","createResponse","normalizeResponse","adaptGuardianResponse","runAffectEngine","rememberTurn","getGuardianMemory","default"];if(typeof module.exports==="function")module.exports=W(module.exports);if(module.exports&&typeof module.exports==="object")names.forEach(n=>{if(typeof module.exports[n]==="function")module.exports[n]=W(module.exports[n])});if(module.exports&&typeof module.exports==="object"){module.exports.MARION_R18AB_AI_CYBER_VERSION=V;module.exports.marionR18ABApply=O;module.exports.marionR18ABClassify=D}}}catch(_){}})();
 
 
 /* R18C_FINAL_RESPONSE_ENVELOPE_INTEGRATION_START */
@@ -3966,7 +4091,7 @@ try{
   function meta(p){return{r18CFinalResponseEnvelopeIntegration:true,r18CLawRealWorldAssessment:p.active,lawAssessmentFrame:"category_jurisdiction_facts_assumptions_risk_missing_info_source_check_safe_next_move",legalCategory:p.category,jurisdictionSensitivity:p.active,legalAdviceBoundary:p.active?"general_information_legal_risk_triage_not_legal_advice":"not_active",legalRiskLevel:p.risk,legalRiskBoundary:{generalInformationOnly:true,notLegalAdvice:true,noAttorneyClientRelationship:true,noLegalCertainty:true,jurisdictionRequired:true,verifySourceDocuments:true,professionalReviewRecommended:p.risk==="high"||p.risk==="critical"},factsAssumptionsSeparated:p.active,professionalReviewRecommended:p.risk==="high"||p.risk==="critical",lawCrossDomainSecondaryLane:p.secondary.join("_")||"none",lawShortPromptLaneInheritance:!!(p.short&&p.carry),legalSourceDocumentCheckRequired:p.active,noLegalCertaintyClaim:true,noAttorneyClientRelationship:true,activeFeatureLane:p.active?lane(p):"",lawTechnicalSurgeryGuard:p.technical,visibleLawReplyPolicy:p.active?"r18c_structured_natural_non_advice":"preserve_existing"}}
   function badLawReply(s){return /\bLaw assessment:|legal-risk triage, not legal advice|category_jurisdiction_facts_assumptions|law assessment lane held\b/i.test(T(s,2000))}
   function shouldShape(existing,p){if(!p.active)return false;if(!T(existing))return true;if(/\b(AI lane active|Cyber lane|AI-cyber|verify identity, access, secrets|assess goal, context, data, risk)\b/i.test(existing))return true;if(!/\b(not legal advice|general legal information|legal-risk triage)\b/i.test(existing))return true;if(!/\b(jurisdiction|province|territory|court|tribunal|governing law)\b/i.test(existing))return true;return false}
-  function apply(obj,prompt,depth){depth=depth||0;const p=profile(prompt,obj);p.lane=lane(p);if(typeof obj==="string"){if(p.technical&&badLawReply(obj))return technicalReply();return p.active?lawReply(p):obj}if(!O(obj)||depth>3)return obj;const x=Array.isArray(obj)?obj.slice():Object.assign({},obj);const fields=["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer","displayReply","spokenText","speechText"];
+  function apply(obj,prompt,depth){if(marionLegacyProjectionProtected(obj))return obj;depth=depth||0;const p=profile(prompt,obj);p.lane=lane(p);if(typeof obj==="string"){if(p.technical&&badLawReply(obj))return technicalReply();return p.active?lawReply(p):obj}if(!O(obj)||depth>3)return obj;const x=Array.isArray(obj)?obj.slice():Object.assign({},obj);const fields=["directReply","visibleReply","publicReply","finalReply","reply","response","text","message","final","answer","displayReply","spokenText","speechText"];
     let existing="";for(const f of fields){if(typeof x[f]==="string"&&T(x[f])){existing=x[f];break}}
     if(p.technical&&badLawReply(existing)){["directReply","visibleReply","publicReply","reply","response","text","message"].forEach(f=>{if(Object.prototype.hasOwnProperty.call(x,f)||f==="directReply"||f==="visibleReply"||f==="publicReply"||f==="reply")x[f]=technicalReply()});x.activeFeatureLane="technical";}
     else if(shouldShape(existing,p)){const r=lawReply(p);["directReply","visibleReply","publicReply","reply","response","text","message"].forEach(f=>{if(Object.prototype.hasOwnProperty.call(x,f)||f==="directReply"||f==="visibleReply"||f==="publicReply"||f==="reply")x[f]=r});}
@@ -4389,11 +4514,12 @@ try{
     obj.response = reply;
     obj.text = reply;
     obj.message = reply;
-    obj.final = reply;
+    // `final` is a Boolean protocol flag, never a reply alias.
     mergeProfile(obj, p);
     return obj;
   }
   function apply(packet, opt, seen){
+    if (marionLegacyProjectionProtected(packet)) return packet;
     const options = O(opt);
     const prompt = firstText(options.prompt, extractText(packet));
     if (!prompt || technicalLawFileWork(prompt) || !isLawTurn(prompt, packet)) return packet;
@@ -4636,6 +4762,8 @@ try{
     if (seen.indexOf(obj) >= 0) return false;
     seen.push(obj);
     const p = O(obj);
+    const explicit = L(firstText(p.primaryDomain,p.selectedDomain,p.knowledgeDomain,p.domain,O(p.routing).primaryDomain,O(p.routing).domain));
+    if (explicit && explicit !== "law" && !explicit.startsWith("law_")) return false;
     const markerText = [
       p.domain,p.primaryDomain,p.selectedDomain,p.knowledgeDomain,p.activeFeatureLane,
       p.legalCategory,p.lawAssessmentFrame,p.legalAdviceBoundary
@@ -4645,7 +4773,7 @@ try{
     const keys = Object.keys(p).slice(0, 60);
     for (let i=0;i<keys.length;i+=1){
       const k = keys[i];
-      if (/^(req|res|socket|connection|stream)$/i.test(k)) continue;
+      if (/^(req|res|socket|connection|stream|sixDomainCoverage|allKnowledgeDomains|secondaryDomains|memoryPatch|sessionPatch|previousMemory|stateSpinePatch|history|diagnostics)$/i.test(k)) continue;
       if (objectHasLawMarkers(p[k], depth + 1, seen)) return true;
     }
     return false;
@@ -4688,7 +4816,8 @@ try{
     const fields = collectLawFields(packet, 0, [], {});
     const cats = fields.legalCategories && fields.legalCategories.length ? fields.legalCategories : promptCategories(prompt);
     const cat = fields.legalCategory || cats[0] || (objectHasLawMarkers(packet, 0, []) ? "general_legal_risk" : "");
-    const active = !!(cat || cats.length || objectHasLawMarkers(packet, 0, []));
+    const selected = L(firstText(O(packet).primaryDomain,O(packet).selectedDomain,O(packet).knowledgeDomain,O(packet).domain,O(O(packet).routing).domain));
+    const active = (!selected || selected === "law" || selected.startsWith("law_")) && !!(cat || cats.length || objectHasLawMarkers(packet, 0, []));
     return {
       version: V,
       active: active && !technicalLawFileWork(prompt),
@@ -4752,7 +4881,7 @@ try{
     obj.response = reply;
     obj.text = reply;
     obj.message = reply;
-    obj.final = reply;
+    // `final` is a Boolean protocol flag, never a reply alias.
     obj.domain = "law";
     obj.primaryDomain = "law";
     obj.selectedDomain = "law";
@@ -4784,6 +4913,7 @@ try{
     return obj;
   }
   function apply(packet, opt, seen){
+    if (marionLegacyProjectionProtected(packet)) return packet;
     const options = O(opt);
     const prompt = firstText(options.prompt, extractPrompt(packet));
     const p = profile(prompt, packet);
@@ -4820,6 +4950,7 @@ try{
     return packet;
   }
   function projectForUser(packet, opt){
+    if (marionLegacyProjectionProtected(packet)) return packet;
     const options = O(opt);
     const prompt = firstText(options.prompt, extractPrompt(packet));
     const p = profile(prompt, packet);
@@ -5293,7 +5424,7 @@ try{
   let lock=null;try{lock=require("./publicSurfaceIdentityLock.js");}catch(_err){try{lock=require("../Data/marion/runtime/publicSurfaceIdentityLock.js");}catch(_err2){lock=null;}}
   if(!lock||!lock.projectPublicReplyFields||typeof module==="undefined"||!module.exports)return;
   function isPublic(args){try{for(let i=0;i<args.length;i+=1){if(lock.isPublicSurfaceContext(args[i]))return true;}return false;}catch(_err){return false;}}
-  function project(value,args){return isPublic(args)?lock.projectPublicReplyFields(value,args&&args[0]):value;}
+  function project(value,args){return marionTraceSessionBinding("public_identity_projection",isPublic(args)?lock.projectPublicReplyFields(value,args&&args[0]):value);}
   function wrapObj(obj,names){(Array.isArray(names)?names:[]).forEach(function(name){if(!obj||typeof obj[name]!=="function"||obj[name].__nyxPublicSurfaceIdentityLock)return;const old=obj[name];obj[name]=function(){const args=arguments;const res=old.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};obj[name].__nyxPublicSurfaceIdentityLock=true;});}
   try{
     if(typeof module.exports==="function"&&!module.exports.__nyxPublicSurfaceIdentityLock){const old=module.exports;const wrapped=function(){const args=arguments;const res=old.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};Object.keys(old).forEach(function(k){try{wrapped[k]=old[k];}catch(_err){}});wrapped.__nyxPublicSurfaceIdentityLock=true;module.exports=wrapped;}
@@ -5313,7 +5444,7 @@ try{
   let lock=null;try{lock=require("./privateOperatorBoundaryLock.js");}catch(_err){try{lock=require("../Data/marion/runtime/privateOperatorBoundaryLock.js");}catch(_err2){lock=null;}}
   if(!lock||!lock.isVerifiedOperatorContext||typeof module==="undefined"||!module.exports)return;
   function ctx(value,args){args=Array.prototype.slice.call(args||[]);return{payload:value,body:args[0],auth:args[1],meta:args[2],headers:(args[0]&&args[0].headers)||(args[1]&&args[1].headers)||{},route:(value&&value.route)||(args[0]&&args[0].route)||(args[0]&&args[0].path)||""};}
-  function project(value,args){try{const c=ctx(value,args);return lock.isVerifiedOperatorContext(c)?lock.projectPrivateOperatorFields(value,c):value;}catch(_err){return value;}}
+  function project(value,args){try{const c=ctx(value,args);return marionTraceSessionBinding("private_operator_projection",lock.isVerifiedOperatorContext(c)?lock.projectPrivateOperatorFields(value,c):value);}catch(_err){return value;}}
   function wrapFn(fn,name){if(typeof fn!=="function"||fn.__nyxPrivateOperatorBoundaryLock)return fn;const wrapped=function(){const args=arguments;const res=fn.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_err){}try{Object.defineProperty(wrapped,"name",{value:fn.name||name||"privateOperatorBoundaryWrapped"});}catch(_err){}wrapped.__nyxPrivateOperatorBoundaryLock=true;return wrapped;}
   try{if(typeof module.exports==="function")module.exports=wrapFn(module.exports,"default");}catch(_err){}
   try{const obj=module.exports&&typeof module.exports==="object"?module.exports:null;if(obj){["processWithMarion","route","maybeResolve","ask","handle","handleVoiceTranscript","handleVoiceInput","default","composeMarionResponse","compose","buildReply","run","handler","createMarionFinalEnvelope","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","normalizeCommand","handleMarionAdminConversation","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","process","safeResponse","buildResponse","createResponse"].forEach(function(n){if(typeof obj[n]==="function")obj[n]=wrapFn(obj[n],n);});obj.PRIVATE_OPERATOR_BOUNDARY_LOCK_PHASE2_VERSION=V;obj.privateOperatorBoundaryLockProject=lock.projectPrivateOperatorFields;obj.privateOperatorBoundaryLockIsVerified=lock.isVerifiedOperatorContext;}}catch(_err){}
@@ -5328,7 +5459,7 @@ try{
   let part=null;try{part=require("./liveConversationPartitionValidator.js");}catch(_err){try{part=require("../Data/marion/runtime/liveConversationPartitionValidator.js");}catch(_err2){part=null;}}
   if(!part||!part.projectResult||typeof module==="undefined"||!module.exports)return;
   function ctx(value,args){args=Array.prototype.slice.call(args||[]);return{payload:value,body:args[0],auth:args[1],meta:args[2],headers:(args[0]&&args[0].headers)||(args[1]&&args[1].headers)||{},route:(value&&value.route)||(args[0]&&args[0].route)||(args[0]&&args[0].path)||""};}
-  function project(value,args){try{return part.projectResult(value,ctx(value,args));}catch(_err){return value;}}
+  function project(value,args){try{return marionTraceSessionBinding("live_partition_projection",part.projectResult(value,ctx(value,args)));}catch(_err){return value;}}
   function wrapFn(fn,name){if(typeof fn!=="function"||fn.__nyxPhase3Partition)return fn;const wrapped=function(){const args=arguments;const res=fn.apply(this,args);if(res&&typeof res.then==="function")return res.then(function(v){return project(v,args);});return project(res,args);};try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_err){}try{Object.defineProperty(wrapped,"name",{value:fn.name||name||"phase3PartitionWrapped"});}catch(_err){}wrapped.__nyxPhase3Partition=true;return wrapped;}
   try{if(typeof module.exports==="function")module.exports=wrapFn(module.exports,"default");}catch(_err){}
   try{const obj=module.exports&&typeof module.exports==="object"?module.exports:null;if(obj){["processWithMarion","route","maybeResolve","ask","handle","handleVoiceTranscript","handleVoiceInput","default","composeMarionResponse","compose","buildReply","run","handler","createMarionFinalEnvelope","finalize","buildFinalEnvelope","toFinalEnvelope","normalizeFinalEnvelope","normalizeCommand","handleMarionAdminConversation","handleMarionAdminTextRuntime","invokeMarionAdminTextRuntime","handleTextRuntime","handleAdminConversation","handleCommand","dispatchCommand","routeCommand","command","handleAdminCommand","handleAdminConsoleAction","process","safeResponse","buildResponse","createResponse","finalizeTurn","updateState","advanceState","mergeState","inspectLoop","checkLoop","evaluateLoop","guardReply","matchPacket","selectPacket","resolvePacket","applyPacket"].forEach(function(n){if(typeof obj[n]==="function")obj[n]=wrapFn(obj[n],n);});obj.LIVE_CONVERSATION_PARTITION_VALIDATION_PHASE3_VERSION=V;obj.liveConversationPartitionProject=part.projectResult;obj.liveConversationPartitionPatch=part.buildPartitionPatch;obj.liveConversationPartitionValidate=part.validateNoCrossPartitionLeak;}}catch(_err){}
@@ -5342,7 +5473,7 @@ try{
   let lock=null;try{lock=require("./voiceTextParityIdentityDriftHardlock.js");}catch(_e){try{lock=require("../Data/marion/runtime/voiceTextParityIdentityDriftHardlock.js");}catch(_e2){lock=null;}}
   if(!lock||!lock.projectResult||typeof module==="undefined"||!module.exports)return;
   function ctx(value,args){args=Array.prototype.slice.call(args||[]);return Object.assign({},(args[0]&&typeof args[0]==="object"?args[0]:{}),{payload:value,body:args[0],options:args[1],headers:(args[0]&&args[0].headers)||(args[1]&&args[1].headers)||{},route:(args[0]&&args[0].route)||(args[0]&&args[0].path)||""});}
-  function project(value,args){try{return lock.projectResult(value,ctx(value,args));}catch(_e){return value;}}
+  function project(value,args){try{return marionTraceSessionBinding("voice_text_parity_projection",lock.projectResult(value,ctx(value,args)));}catch(_e){return value;}}
   function wrap(fn,name){if(typeof fn!=="function"||fn.__phase3dVoiceTextParity)return fn;const w=function(){const args=arguments;const r=fn.apply(this,args);if(r&&typeof r.then==="function")return r.then(v=>project(v,args));return project(r,args);};try{Object.keys(fn).forEach(k=>{w[k]=fn[k];});}catch(_e){}try{Object.defineProperty(w,"name",{value:fn.name||name||"phase3dVoiceTextParityWrapped"});}catch(_e){}w.__phase3dVoiceTextParity=true;return w;}
   if(typeof module.exports==="function")module.exports=wrap(module.exports,"default");
   const obj=module.exports&&typeof module.exports==="object"?module.exports:null;
@@ -5539,6 +5670,7 @@ try{
     return out;
   }
   function projectResult(value, args){
+    if (marionLegacyProjectionProtected(value)) return value;
     const prompt = extractPrompt(args, value);
     if (typeof value === "string") return cleanVisibleText(value, args, value, prompt);
     if (!isObj(value)) return value;
@@ -5614,10 +5746,11 @@ try{
     return v.adminVerified === true || v.serverSideAdminVoiceAuth === true || v.trustedServerAuth === true || v.directMarionAdminInterface === true || v.marionAdminConversation === true || v.privateAdminConversation === true || /marion_admin|admin_voice|admin_conversation|private_voice|lingosentinel_private/.test(s);
   }
   function publicContext(args, result){
+    const arr = Array.prototype.slice.call(args || []);
+    // The trusted request selects the lane; response-derived hints cannot override it.
+    for (const a of arr) { if (isPrivateValue(a)) return false; }
     if (isPrivateValue(result)) return false;
     if (isPublicValue(result)) return true;
-    const arr = Array.prototype.slice.call(args || []);
-    for (const a of arr) { if (isPrivateValue(a)) return false; }
     for (const a of arr) { if (isPublicValue(a)) return true; }
     return false;
   }
@@ -5911,7 +6044,7 @@ try{
     const wrapped=function(){
       const args=arguments,input=args&&args.length?args[0]:{};
       const result=fn.apply(this,args);
-      const project=function(value){return depth.attach(value,input);};
+      const project=function(value){return marionTraceSessionBinding("conversational_depth_projection",depth.attach(value,input));};
       return result&&typeof result.then==="function"?result.then(project):project(result);
     };
     try{Object.keys(fn).forEach(function(k){wrapped[k]=fn[k];});}catch(_e){}
@@ -5938,7 +6071,7 @@ try{
   const PATCH_VERSION="marion.layers78.part2/1.0";
   let arb=null; try{arb=require("./MarionContextIntentArbiter78.js");}catch(_err){arb=null;}
   if(!arb||typeof module==="undefined"||!module.exports)return;
-  function wrap(fn,name){if(typeof fn!=="function"||fn.__marionLayers78Part2)return fn;const w=function(){const a=arguments,i=a&&a.length?a[0]:{};const r=fn.apply(this,a);const p=v=>arb.attach(v,i);return r&&typeof r.then==="function"?r.then(p):p(r)};try{Object.keys(fn).forEach(k=>w[k]=fn[k])}catch(_e){}w.__marionLayers78Part2=true;w.__marionWrappedName=name;return w}
+  function wrap(fn,name){if(typeof fn!=="function"||fn.__marionLayers78Part2)return fn;const w=function(){const a=arguments,i=a&&a.length?a[0]:{};const r=fn.apply(this,a);const p=v=>marionTraceSessionBinding("context_intent_arbiter_projection",arb.attach(v,i));return r&&typeof r.then==="function"?r.then(p):p(r)};try{Object.keys(fn).forEach(k=>w[k]=fn[k])}catch(_e){}w.__marionLayers78Part2=true;w.__marionWrappedName=name;return w}
   try{if(typeof module.exports==="function")module.exports=wrap(module.exports,"default");const api=module.exports&&typeof module.exports==="object"?module.exports:null;if(api){for(const n of ["processWithMarion","composeMarionResponse","compose","buildReply","run","handle","route","default","finalize","normalize","detectLoop","buildFinalEnvelope"])if(typeof api[n]==="function")api[n]=wrap(api[n],n);api.MARION_LAYERS_7_8_PART2_VERSION=PATCH_VERSION;api.MARION_CONTEXT_INTENT_ARBITER_CONTRACT=arb.CONTRACT;api.buildMarionContextIntentPart2=arb.build;api.validateMarionContextIntentPart2=arb.validate}}catch(_err){}
 })();
 /* MARION_LAYERS_7_8_PART2_END */
@@ -6017,82 +6150,68 @@ try{
 
 
 /* MARION_DEFINITIVE_FINAL_PROJECTION_V7_START */
-(function(){
+/* Repair: V7 is a transport compatibility delegation layer, never a final signer.
+ * Legacy V7 used to manufacture final flags and overwrite an existing signature
+ * whenever it found answer-like text. Only the canonical builder may certify.
+ */
+(function marionDefinitiveFinalProjectionV7Safe(){
   "use strict";
-  const api=module.exports&&typeof module.exports==="object"?module.exports:null;if(!api)return;
-  const previous=typeof api.createMarionFinalEnvelope==="function"?api.createMarionFinalEnvelope:createMarionFinalEnvelope;
-  function obj(v){return v&&typeof v==="object"&&!Array.isArray(v)?v:{}}
-  function first(){for(let i=0;i<arguments.length;i++){const t=marionSafeCleanText(arguments[i]);if(t)return t}return""}
-  function promptOf(input){const x=obj(input),p=obj(x.payload),m=obj(x.meta);return first(x.rawUserText,x.userText,x.originalUserText,x.prompt,x.query,x.inputText,x.text,x.message,p.rawUserText,p.userText,p.prompt,p.query,p.text,m.rawUserText,m.userText,m.prompt,m.query)}
-  function inputReply(input){const x=obj(input),p=obj(x.payload),f=obj(x.finalEnvelope);return first(x.directReply,x.visibleReply,x.displayReply,x.finalReply,x.reply,x.answer,x.response,x.text,x.message,f.finalReply,f.reply,f.text,p.reply,p.text)}
-  function outputReply(value){const v=obj(value),p=obj(v.payload),f=obj(v.finalEnvelope);return first(v.directReply,v.visibleReply,v.displayReply,v.finalReply,v.reply,v.answer,v.response,v.text,v.message,f.directReply,f.visibleReply,f.finalReply,f.reply,f.text,p.reply,p.text)}
-  function legalReply(v){return /\b(?:general legal-risk triage|not legal advice|legal category|governing jurisdiction|source documents|jurisdiction sensitivity)\b/i.test(first(v))}
-  function greetingPrompt(v){return /^(?:hello|hi|hey|good\s+(?:morning|afternoon|evening))\b/i.test(first(v).trim())}
-  function technicalPrompt(v){return /\b(?:javascript|typescript|node(?:\.js)?|code|runtime|router|routing|debug|autopsy|function|module|backend|index\.js|file|api|server|bridge|envelope)\b/i.test(first(v))}
-  function explicitLegalPrompt(v){return /\b(?:contract|legal advice|legal risk|law|lawsuit|liability|jurisdiction|statute|regulation|compliance|court|tribunal)\b/i.test(first(v))&&!/\b(?:javascript|code|runtime|router|routing|file|module|backend)\b/i.test(first(v))}
-  function semanticReply(value,input){const prompt=promptOf(input),incoming=inputReply(input),projected=outputReply(value),norm=v=>first(v).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();const incomingUsable=valid(incoming)&&norm(incoming)!==norm(prompt);if(incomingUsable)return incoming;if(greetingPrompt(prompt))return "Hello, Mac. I’m here.";if(technicalPrompt(prompt)&&!explicitLegalPrompt(prompt)&&legalReply(projected))return "I can examine the technical path. The response must stay on the code, routing, state, and transport behaviour rather than switch into legal-risk triage.";return projected||deterministicEnvelopeKnowledgeReply(prompt)}
-  function valid(reply){return !!reply&&!isDiagnosticReply(reply)&&!isSoftRecoveryReply(reply)&&!isTelemetryLeakText(reply)}
-  function project(value,input){const out=obj(value),reply=semanticReply(out,input);if(!valid(reply))return out;const payload={...obj(out.payload),reply,text:reply,message:reply,final:true,marionFinal:true};const envelope={...obj(out.finalEnvelope),reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:first(out.spokenText,reply),final:true,marionFinal:true,handled:true,source:"marion",signature:FINAL_SIGNATURE,contractVersion:CONTRACT_VERSION,requiresRetry:false,recoverySuggested:false,canEmit:true,completionStatus:{...obj(obj(out.finalEnvelope).completionStatus),complete:true,stabilized:true,actionableReply:true,requiresRetry:false,recoverySuggested:false,reason:"definitive_valid_reply"}};return{...out,ok:true,statusCode:200,final:true,marionFinal:true,handled:true,awaitingMarion:false,canEmit:true,requiresRetry:false,recoverySuggested:false,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,displayReply:reply,visibleReply:reply,directReply:reply,finalReply:reply,spokenText:first(out.spokenText,reply),payload,finalEnvelope:envelope,meta:{...obj(out.meta),definitiveFinalProjection:true,definitiveFinalProjectionVersion:"nyx.marion.definitiveFinalProjection/7.1",semanticMismatchCorrected:legalReply(outputReply(out))&&reply!==outputReply(out)}}}
-  const definitive=function(input){try{return project(previous.call(this,input),input)}catch(error){const reply=inputReply(input);if(valid(reply))return project({reply},input);return createMarionErrorEnvelope({...obj(input),reply:"Marion could not complete that turn cleanly.",code:"MARION_FINAL_PROJECTION_EXCEPTION",detail:marionSafeCleanText(error&&(error.message||error.code||error.name))})}};
+  const api=module.exports&&typeof module.exports==="object"?module.exports:null;
+  if(!api)return;
+  const previous=typeof api.createMarionFinalEnvelope==="function"
+    ?api.createMarionFinalEnvelope:createMarionFinalEnvelope;
+  function definitive(input){
+    // Pass the entire argument list and result through unchanged, including
+    // promises and explicit non-final failures. Do not convert exceptions to finals.
+    return previous.apply(this,arguments);
+  }
   definitive.__marionDefinitiveFinalProjectionV7=true;
-  api.createMarionFinalEnvelope=definitive;
-  api.buildFinalEnvelope=definitive;api.toFinalEnvelope=definitive;api.normalizeFinalEnvelope=definitive;api.buildResponse=definitive;api.createResponse=definitive;api.finalizeTurn=definitive;
-  api.safeResponse=function(value){return project(attachVisibleReplyAliases(value),value)};
-  api.MARION_DEFINITIVE_FINAL_PROJECTION_VERSION="nyx.marion.definitiveFinalProjection/7.1";
+  definitive.__marionNoPostSignatureRewriting=true;
+  for(const key of ["createMarionFinalEnvelope","buildFinalEnvelope","toFinalEnvelope",
+    "normalizeFinalEnvelope","buildResponse","createResponse","finalizeTurn"])
+    api[key]=definitive;
+  api.MARION_DEFINITIVE_FINAL_PROJECTION_VERSION="nyx.marion.definitiveFinalProjection/7.2-safe-delegation";
 })();
 /* MARION_DEFINITIVE_FINAL_PROJECTION_V7_END */
 
 
 /* MARION_UNIFIED_PRIVATE_RUNTIME_FINAL_ENVELOPE_V8_START */
-(function(){
-  "use strict";const api=module.exports&&typeof module.exports==="object"?module.exports:null;if(!api)return;const original=api.createMarionFinalEnvelope;if(typeof original!=="function")return;
-  function O(v){return v&&typeof v==="object"&&!Array.isArray(v)?v:{}}
-  function T(v){try{return v==null?"":String(v).replace(/\s+/g," ").trim()}catch(_){return""}}
-  function normalize(input){if(typeof input==="string")return{reply:input,text:input,message:input,spokenText:input,intent:"simple_chat",domain:"general",privateRuntimeContract:"nyx.marion.privateRuntime/8.0"};return O(input)}
-  function privateTurn(input){const i=O(input);return i.privateAdminConversation===true||i.marionAdminConversation===true||i.directMarionAdminInterface===true||O(i.privateRuntimeContext).version==="nyx.marion.privateRuntime/8.0"}
-  function greeting(p){return /^(?:hello|hi|hey|good\s+(?:morning|afternoon|evening))(?:\s*,?\s*marion)?[.!?]*$/i.test(T(p))}
-  function followup(p){const n=T(p).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();return /^(?:go deeper|continue|keep going|next|what next|then what|what happens after that|what should (?:be|we) fix(?:ed)? first|why is that the first priority|why first|what could (?:break|go wrong)(?: if .*?)?|what is the safest implementation order|how (?:do|should) we (?:validate|test)(?: the repair)?|what is the main risk|what changed|what should i examine first)$/.test(n)}
-  function expected(input){const i=O(input),c=O(i.privateRuntimeContext),r=O(i.routing);return T(c.expectedDomain||c.activeDomain||r.domain||i.domain).toLowerCase()}
-  function replyOf(v){const x=O(v),f=O(x.finalEnvelope),p=O(x.payload);return T(x.directReply||x.visibleReply||x.displayReply||x.finalReply||x.reply||x.text||x.message||f.directReply||f.visibleReply||f.displayReply||f.finalReply||f.reply||f.text||p.reply||p.text)}
-  function project(out,input,domain,intent,forcedReply){const sourceReply=T(forcedReply||input.reply||input.text||input.message||input.spokenText),current=replyOf(out),reply=sourceReply||current;if(!reply)return out;const x=O(out),fe=Object.assign({},O(x.finalEnvelope),{reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,domain,primaryDomain:domain,selectedDomain:domain,knowledgeDomain:domain,intent,privateRuntimeContract:"nyx.marion.privateRuntime/8.0"});return Object.assign({},x,{ok:true,final:true,marionFinal:true,handled:true,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,publicReply:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,domain,primaryDomain:domain,selectedDomain:domain,knowledgeDomain:domain,intent,routing:Object.assign({},O(x.routing),O(input.routing),{domain,intent,routeLocked:true}),finalEnvelope:fe,payload:Object.assign({},O(x.payload),{reply,text:reply,message:reply,final:true,marionFinal:true,domain,intent}),privateRuntimeContract:"nyx.marion.privateRuntime/8.0"})}
-  function enforce(out,input){if(!privateTurn(input))return out;const p=T(input.prompt||input.userText||input.rawUserText||input.text),exp=expected(input),anchor=T(O(input.privateRuntimeContext).activeSubject);if(greeting(p))return project(out,input,"general","simple_chat","Hello, Mac. I’m here.");if(followup(p)&&!anchor&&(!exp||exp==="general"))return project(out,input,"general","simple_chat","There isn’t a substantive topic active in this new session yet. Tell me what you want to continue or deepen.");if(exp==="technical")return project(out,input,"technical","technical_debug");if(exp==="law")return project(out,input,"law","domain_question");return out}
-  const wrapped=function(input){const normalized=normalize(input),out=original.call(this,normalized);return out&&typeof out.then==="function"?out.then(v=>enforce(v,normalized)):enforce(out,normalized)};try{Object.keys(original).forEach(k=>{wrapped[k]=original[k]})}catch(_){}api.createMarionFinalEnvelope=wrapped;api.buildResponse=wrapped;api.createResponse=wrapped;api.finalizeTurn=wrapped;api.default=wrapped;api.MARION_UNIFIED_PRIVATE_RUNTIME_FINAL_ENVELOPE_VERSION="nyx.marion.privateRuntime.finalEnvelope/8.0";
+/* FINANCE_CANONICAL_PROJECTION_REPAIR_R1
+ * V8 previously changed signed reply aliases and unconditionally promoted
+ * final/marionFinal flags on private input without canonical recertification.
+ * The canonical Final Envelope builder owns both reply and signature.
+ * This compatibility marker deliberately makes no authority changes.
+ */
+(function marionUnifiedPrivateRuntimeFinalEnvelopeV8(){
+  "use strict";
+  const api=module.exports;
+  if(!api||typeof api.createMarionFinalEnvelope!=="function")return;
+  api.MARION_UNIFIED_PRIVATE_RUNTIME_FINAL_ENVELOPE_VERSION=
+    "nyx.marion.privateRuntime.finalEnvelope/8.1-projection-only";
 })();
 /* MARION_UNIFIED_PRIVATE_RUNTIME_FINAL_ENVELOPE_V8_END */
 
 /* MARION_DRASTIC_FINAL_ENVELOPE_RECOVERY_V9_START */
+/* FINANCE_CANONICAL_RECOVERY_REPAIR_R1
+ * Legacy V9 previously manufactured final=true, signature markers, a turn ID,
+ * completionStatus.complete=true and canEmit=true from any reply, including a
+ * rejected upstream packet. The terminal guard then correctly rejected it,
+ * producing drastic_runtime_recovery / missing_or_rejected_final.
+ *
+ * Preserve the existing delegated canonical builder unchanged instead.
+ * Upstream substantive recovery belongs in the Composer before finalization.
+ * Neither this compatibility layer nor an alias may sign or promote a draft.
+ */
 (function marionDrasticFinalEnvelopeRecoveryV9(){
   "use strict";
-  const api=module.exports&&typeof module.exports==="object"?module.exports:null;
+  const api=module.exports;
   if(!api||api.__marionDrasticFinalEnvelopeRecoveryV9)return;
-  const previous=typeof api.createMarionFinalEnvelope==="function"?api.createMarionFinalEnvelope:null;
-  const VERSION_V9="marionFinalEnvelope v9.0 DRASTIC-RUNTIME-RECOVERY";
-  function obj(v){return v&&typeof v==="object"&&!Array.isArray(v)?v:{}}
-  function text(v){try{return String(v==null?"":v).replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim()}catch(_){return""}}
-  function first(){for(const v of arguments){const t=text(v);if(t)return t}return""}
-  function replyOf(v){if(typeof v==="string")return text(v);const r=obj(v),p=obj(r.payload),f=obj(r.finalEnvelope),n=obj(r.result);for(const x of[r.directReply,r.visibleReply,r.displayReply,r.finalReply,r.reply,r.answer,r.output,r.response,r.text,r.message,f.directReply,f.visibleReply,f.displayReply,f.finalReply,f.reply,f.answer,f.output,f.response,f.text,f.message,p.reply,p.text,p.message,n.reply,n.text,n.message]){const t=text(x);if(t)return t}return""}
-  function promptOf(v){const s=obj(v),p=obj(s.payload),b=obj(s.body);return first(s.prompt,s.userText,s.rawUserText,s.userQuery,s.inputText,s.text,s.query,s.message,p.prompt,p.userText,p.text,p.query,p.message,b.prompt,b.userText,b.text,b.query,b.message)}
-  function classify(input){const s=obj(input),ctx=obj(s.privateRuntimeContext),r=obj(s.routing),prompt=promptOf(s);if(/^(?:hello|hi|hey|good\s+(?:morning|afternoon|evening))(?:\s*,?\s*marion)?[.!?]*$/i.test(prompt))return"general";if(/\b(?:javascript|typescript|node(?:\.js)?|index\.js|html|css|code|runtime|router|routing|debug|autopsy|function|module|backend|frontend|widget|handler|endpoint|api|payload|manifest|state spine|final envelope|transport|cors|http\s*502|referenceerror|typeerror|commonjs|circular dependenc|file)\b/i.test(prompt))return"technical";if(/\b(?:legal advice|legal risk|contract|agreement|jurisdiction|liability|lawsuit|statute|regulation|compliance|governing law|attorney|lawyer|court)\b/i.test(prompt))return"law";return first(ctx.expectedDomain,ctx.activeDomain,s.domain,s.primaryDomain,s.selectedDomain,r.domain,"general").toLowerCase()}
-  function envelope(input,base){
-    const s=obj(input),b=obj(base),reply=first(replyOf(b),replyOf(s));
-    if(!reply)throw Object.assign(new Error("final_reply_missing"),{code:"FINAL_REPLY_MISSING"});
-    const domain=classify({...s,...b}),intent=first(b.intent,s.intent,domain==="technical"?"technical_debug":domain==="law"?"domain_question":"simple_chat");
-    const turnId=first(b.turnId,s.turnId,`turn_${Date.now().toString(36)}`),sessionId=first(b.sessionId,s.sessionId,s.conversationId,"private-marion");
-    const memory={...obj(s.memoryPatch),...obj(b.memoryPatch),activeDomain:domain==="general"?"":domain,lastUserText:promptOf(s),lastAssistantReply:reply,finalEnvelopeRecoveryVersion:VERSION_V9};
-    const finalEnvelope={...obj(b.finalEnvelope),ok:true,final:true,marionFinal:true,handled:true,source:"marion",signature:"MARION_FINAL_AUTHORITY",contractVersion:"nyx.marion.final/1.0",envelopeVersion:VERSION_V9,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:first(b.spokenText,s.spokenText,reply),intent,domain,primaryDomain:domain,selectedDomain:domain,knowledgeDomain:domain==="law"?"law":"",turnId,sessionId,canEmit:true,awaitingMarion:false,requiresRetry:false,recoverySuggested:false,completionStatus:{complete:true,stabilized:true,actionableReply:true,requiresRetry:false,recoverySuggested:false,reason:"drastic_runtime_recovery"},memoryPatch:memory,meta:{...obj(obj(b.finalEnvelope).meta),drasticFinalEnvelopeRecovery:true,drasticFinalEnvelopeRecoveryVersion:VERSION_V9}};
-    return {...b,ok:true,statusCode:200,final:true,marionFinal:true,handled:true,awaitingMarion:false,canEmit:true,requiresRetry:false,recoverySuggested:false,source:"marion",signature:"MARION_FINAL_AUTHORITY",contractVersion:"nyx.marion.final/1.0",reply,text:reply,answer:reply,output:reply,response:reply,message:reply,displayReply:reply,visibleReply:reply,directReply:reply,finalReply:reply,spokenText:first(b.spokenText,s.spokenText,reply),intent,domain,primaryDomain:domain,selectedDomain:domain,knowledgeDomain:domain==="law"?"law":"",turnId,sessionId,memoryPatch:memory,sessionPatch:{...obj(b.sessionPatch),...memory},payload:{...obj(b.payload),reply,text:reply,message:reply,final:true,marionFinal:true},finalEnvelope,meta:{...obj(b.meta),drasticFinalEnvelopeRecovery:true,drasticFinalEnvelopeRecoveryVersion:VERSION_V9,expectedDomain:domain},version:VERSION_V9,envelopeVersion:VERSION_V9};
-  }
-  async function definitive(input={}){
-    const privateContext=obj(input).privateAdminConversation===true||obj(input).marionAdminConversation===true||obj(input).directMarionAdminInterface===true||obj(input).privateRuntimeContext&&typeof obj(input).privateRuntimeContext==="object";
-    let base=null;
-    if(previous&&!privateContext){try{base=await Promise.resolve(previous.call(this,input))}catch(_){base=null}}
-    else if(previous){try{base=await Promise.resolve(previous.call(this,input))}catch(_){base=null}}
-    return envelope(input,base||input);
-  }
-  function aliases(value={}){return envelope(value,value)}
-  try{if(previous)Object.keys(previous).forEach(k=>{try{definitive[k]=previous[k]}catch(_){}})}catch(_){ }
-  Object.assign(api,{VERSION:VERSION_V9,createMarionFinalEnvelope:definitive,createMarionErrorEnvelope:definitive,attachVisibleReplyAliases:aliases,buildResponse:definitive,createResponse:definitive,finalizeTurn:definitive,safeResponse:aliases,default:definitive,__marionDrasticFinalEnvelopeRecoveryV9:true,MARION_DRASTIC_FINAL_ENVELOPE_RECOVERY_VERSION:VERSION_V9});
-})();
+  // Do not wrap, rewrite or replace api.createMarionFinalEnvelope or aliases.
+  // Existing canonical entrypoints retain their own security policies.
+  api.__marionDrasticFinalEnvelopeRecoveryV9=true;
+  api.MARION_DRASTIC_FINAL_ENVELOPE_RECOVERY_VERSION=
+    "marionFinalEnvelope v9.1 DISABLED-POST-REJECTION-PROMOTION";
+}) ();
 /* MARION_DRASTIC_FINAL_ENVELOPE_RECOVERY_V9_END */
 
 /* MARION_CONVERSATION_FLOW_LAYERS_9_10_11_FINAL_ENVELOPE_V11_START */
@@ -6104,7 +6223,15 @@ try{
   function privateTurn(v){const s=obj(v),c=obj(s.privateRuntimeContext);return s.privateAdminConversation===true||s.marionAdminConversation===true||s.directMarionAdminInterface===true||s.scope==="private_admin"||c.version||obj(s.conversationFlow).contract===registry.CONTRACT;}
   function replyOf(v){if(typeof v==="string")return v;const s=obj(v),f=obj(s.finalEnvelope),p=obj(s.payload);for(const x of [s.directReply,s.visibleReply,s.displayReply,s.finalReply,s.reply,s.text,s.message,f.reply,f.text,p.reply,p.text]){if(typeof x==="string"&&x.trim())return x.trim();}return"";}
   function normalizeAliases(result,flow){if(!result||typeof result!=="object")return result;const out=registry.attachToResult(result,flow),reply=replyOf(out);if(!reply)return out;const finalEnvelope={...obj(out.finalEnvelope),reply,text:reply,answer:reply,output:reply,response:reply,message:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,conversationFlowState:registry.projectState(flow)};return {...out,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,finalEnvelope};}
-  function wrap(fn){if(typeof fn!=="function"||fn.__marionConversationFlowFinalEnvelopeV11)return fn;const w=function(input){if(!privateTurn(input))return fn.apply(this,arguments);const prepared=registry.applyToInput(obj(input),obj(obj(input).previousMemory));const args=Array.from(arguments);args[0]=prepared;const apply=result=>normalizeAliases(result,obj(prepared.conversationFlow));const out=fn.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out);};try{Object.keys(fn).forEach(k=>{w[k]=fn[k]})}catch(_){}w.__marionConversationFlowFinalEnvelopeV11=true;return w;}
+  function wrap(fn){if(typeof fn!=="function"||fn.__marionConversationFlowFinalEnvelopeV11)return fn;const w=function(input){if(!privateTurn(input))return fn.apply(this,arguments);const source=obj(input), expectedSession=source.sessionId, expectedTurn=source.turnId;
+    const prepared=obj(registry.applyToInput({...source},obj(source.previousMemory)));
+    marionTraceSessionBinding("conversation_flow_prepared",prepared,true);
+    for(const [key,expected] of [["sessionId",expectedSession],["turnId",expectedTurn]]){
+      if(typeof expected!=="string"||!expected.trim())continue;
+      if(prepared[key]!==undefined && prepared[key]!==null && prepared[key]!=="" && prepared[key]!==expected)
+        return {ok:false,final:false,marionFinal:false,canEmit:false,requiresRetry:true,diagnostics:{finalAuthorityTerminalReason:"conversation_flow_binding_conflict"}};
+    }
+    const args=Array.from(arguments);args[0]={...prepared,sessionId:expectedSession||prepared.sessionId,turnId:expectedTurn||prepared.turnId};const apply=result=>marionTraceSessionBinding("conversation_flow_output",normalizeAliases(result,obj(prepared.conversationFlow)));const out=fn.apply(this,args);return out&&typeof out.then==="function"?out.then(apply):apply(out);};try{Object.keys(fn).forEach(k=>{w[k]=fn[k]})}catch(_){}w.__marionConversationFlowFinalEnvelopeV11=true;return w;}
   for(const name of ["createMarionFinalEnvelope","createMarionErrorEnvelope","attachVisibleReplyAliases","buildResponse","createResponse","finalizeTurn","safeResponse","default"]){if(typeof api[name]==="function")api[name]=wrap(api[name]);}
   api.__marionConversationFlowFinalEnvelopeV11=true;api.MARION_CONVERSATION_FLOW_FINAL_ENVELOPE_VERSION=registry.VERSION;api.marionConversationLayers=registry;
 })();
@@ -6249,57 +6376,17 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
 (function(){"use strict";const api=module.exports&&typeof module.exports==="object"?module.exports:null;if(!api||api.__marionRound3CognitiveResilienceCohesionV1)return;const VERSION="nyx.marion.round3.finalEnvelope/1.0";api.MARION_ROUND3_COGNITIVE_RESILIENCE_VERSION=VERSION;api.MARION_LAYER_HARD_STOP=28;api.MARION_CURRENT_EVIDENCE_WINS=true;api.MARION_ASSUMPTION_DISCLOSURE_REQUIRED=true;api.MARION_EXECUTION_AUTHORIZED=false;api.__marionRound3CognitiveResilienceCohesionV1=true;})();
 /* MARION_ROUND3_COGNITIVE_RESILIENCE_COHESION_V1_END */
 
-/* MARION_ROUND4_PAIR_FINAL_ENVELOPE_V1_START */
-(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4PairFinalEnvelopeV1)return;let pc=null;try{pc=require("./marionRound4PairCohesion.js")}catch(_){return}for(const n of["createMarionFinalEnvelope","buildResponse","createResponse","finalizeTurn","safeResponse"]){const fn=api[n];if(typeof fn!=="function"||fn.__r4pair)continue;api[n]=function(input){const v=fn.apply(this,arguments);const done=x=>{if(!x||typeof x!=="object")return x;const q=input&&typeof input==="object"?(input.prompt||input.rawUserText||input.userText||input.message||input.text||""):"";const plan=pc.build(q,input);if(plan.domains.length<2)return x;return Object.assign({},x,{final:true,marionFinal:true,canEmit:true,executionAuthorized:false,noUserFacingDiagnostics:true,hardStopLayer:28,multiDomainIntegration:plan,round4PairValidationComplete:true})};return v&&typeof v.then==="function"?v.then(done):done(v)};api[n].__r4pair=true}api.MARION_ROUND4_PAIR_FINAL_ENVELOPE_VERSION=pc.VERSION;api.__marionRound4PairFinalEnvelopeV1=true;}());
-/* MARION_ROUND4_PAIR_FINAL_ENVELOPE_V1_END */
+/* MARION_ROUND4_PAIR_FINAL_ENVELOPE_V1_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
-/* MARION_ROUND43_FINAL_ENVELOPE_TIMEOUT_GUARD_V1_START */
-(function() {
-  "use strict";
-  const api = module.exports;
-  if (!api || api.__marionRound43FinalEnvelopeTimeoutGuardV1) return;
-
-  let guard = null;
-  try { guard = require("./marionRound43FinalTimeoutGuard.js"); } catch (_) { return; }
-
-  const exportNames = [
-    "createMarionFinalEnvelope",
-    "buildResponse",
-    "createResponse",
-    "finalizeTurn",
-    "safeResponse",
-    "attachVisibleReplyAliases"
-  ];
-
-  for (const name of exportNames) {
-    const original = api[name];
-    if (typeof original !== "function" || original.__round43TimeoutGuard) continue;
-
-    const wrapped = function(input) {
-      if (guard.isLawFinancePrompt(input)) {
-        return guard.buildFinalPacket(input);
-      }
-
-      const result = original.apply(this, arguments);
-      const repair = (value) => {
-        if (guard.isLawFinancePrompt(input)) return guard.buildFinalPacket(input);
-        return value;
-      };
-
-      return result && typeof result.then === "function"
-        ? result.then(repair)
-        : repair(result);
-    };
-
-    wrapped.__round43TimeoutGuard = true;
-    api[name] = wrapped;
-  }
-
-  api.round43FinalTimeoutGuard = guard;
-  api.MARION_ROUND43_FINAL_ENVELOPE_TIMEOUT_GUARD_VERSION = guard.VERSION;
-  api.__marionRound43FinalEnvelopeTimeoutGuardV1 = true;
-}());
-/* MARION_ROUND43_FINAL_ENVELOPE_TIMEOUT_GUARD_V1_END */
+/* MARION_ROUND43_FINAL_ENVELOPE_TIMEOUT_GUARD_V1_RETIRED
+ * Round 4 plans are advisory only. No direct reply, timeout packet,
+ * emission promotion or alternate final authority is permitted here.
+ * The existing Composer and canonical final-envelope pipeline own this turn.
+ */
 
 /* MARION_NYX_FINAL_AUTHORITY_GATE_V10_START
  * Purpose:
@@ -6344,14 +6431,66 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
   function putAliases(v,reply,opts={}){const x=obj(v),p=obj(x.payload),fe=obj(x.finalEnvelope),trusted=opts.trusted===true,emit=opts.emit===true;const out={...x,reply,publicReply:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,speechText:reply};out.payload={...p,reply,publicReply:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,speechText:reply};out.finalEnvelope={...fe,reply,publicReply:reply,visibleReply:reply,displayReply:reply,directReply:reply,finalReply:reply,text:reply,answer:reply,output:reply,response:reply,message:reply,spokenText:reply,speechText:reply};if(trusted){out.final=true;out.marionFinal=true;out.canEmit=emit;out.awaitingMarion=false;out.requiresRetry=false;out.recoverySuggested=false;out.finalEnvelope.final=true;out.finalEnvelope.marionFinal=true;out.finalEnvelope.canEmit=emit}else{out.final=false;out.marionFinal=false;out.canEmit=false;out.awaitingMarion=true;out.requiresRetry=true;out.recoverySuggested=true;out.finalEnvelope.final=false;out.finalEnvelope.marionFinal=false;out.finalEnvelope.canEmit=false}return out}
   function reject(v,prompt,reason){const x=obj(v),fe=obj(x.finalEnvelope),p=obj(x.payload);const failure=reason||"marion_final_semantic_rejected";return {...x,ok:false,final:false,marionFinal:false,handled:true,canEmit:false,awaitingMarion:true,requiresRetry:true,recoverySuggested:true,reply:"",publicReply:"",visibleReply:"",displayReply:"",directReply:"",finalReply:"",text:"",answer:"",output:"",response:"",message:"",spokenText:"",speechText:"",error:failure,failureSignature:"WEAK_FINAL_REJECTED",payload:{...p,reply:"",text:"",message:"",final:false,marionFinal:false,canEmit:false,awaitingMarion:true,requiresRetry:true},finalEnvelope:{...fe,reply:"",text:"",displayReply:"",visibleReply:"",directReply:"",finalReply:"",spokenText:"",final:false,marionFinal:false,canEmit:false,requiresRetry:true,recoverySuggested:true,completionStatus:{...obj(fe.completionStatus),complete:false,stabilized:false,actionableReply:false,requiresRetry:true,recoverySuggested:true,reason:failure}},meta:{...obj(x.meta),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,currentTurnPromptHash:hashText(prompt),currentTurnIdentityQuestion:identityPrompt(prompt),semanticAuthority:"awaiting_marion",displayAuthority:privateTurn(x)?"marion":"nyx",finalAuthorityRejected:true,finalAuthorityRejectReason:failure},diagnostics:{...obj(x.diagnostics),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,finalAuthorityRejected:true,finalAuthorityRejectReason:failure,noUserFacingDiagnostics:true}}
   }
-  function prepare(input){const s=obj(input),prompt=promptOf(s),chosen=choose(s,prompt);if(!chosen)return s;const currentTop=first(s.reply,s.publicReply,s.visibleReply,s.displayReply,s.finalReply,s.text);if(!privateTurn(s)&&!identityPrompt(prompt)&&genericNyxIdentity(currentTop)&&!genericNyxIdentity(chosen.reply)){const repaired=putAliases(s,chosen.reply,{trusted:s.marionFinal===true||obj(s.finalEnvelope).marionFinal===true,emit:s.canEmit!==false});repaired.meta={...obj(repaired.meta),marionNyxPreEnvelopeSemanticSelection:true,marionNyxSelectedCandidatePath:chosen.path,marionNyxFinalAuthorityGateVersion:PATCH_VERSION};return repaired}return s}
+  function prepare(input){return input;} // No pre-certification authority or alias edits.
+
   function trustOf(v){const x=obj(v),fe=obj(x.finalEnvelope);return x.final===true&&x.marionFinal===true&&fe.final===true&&fe.marionFinal===true&&x.requiresRetry!==true&&fe.requiresRetry!==true&&x.canEmit!==false}
-  function postprocess(result,input){if(!result||typeof result!=="object")return result;const prompt=promptOf(input)||promptOf(result),priv=privateTurn(input)||privateTurn(result),chosen=choose(result,prompt);if(!chosen){if(priv)return result;return reject(result,prompt,"marion_final_reply_missing_or_invalid")}if(!priv&&!identityPrompt(prompt)&&genericNyxIdentity(chosen.reply))return reject(result,prompt,"nyx_identity_fallback_rejected_for_non_identity_turn");const trusted=trustOf(result);if(!trusted&&!priv)return reject(result,prompt,"untrusted_marion_final_rejected");let out=putAliases(result,chosen.reply,{trusted:true,emit:true});const fe=obj(out.finalEnvelope);out.finalEnvelope={...fe,source:first(fe.source,"marion"),authority:first(fe.authority,"marionFinalEnvelope"),contractVersion:first(fe.contractVersion,"nyx.marion.final/1.0"),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,currentTurnPromptHash:hashText(prompt),currentTurnBound:true,semanticAuthority:"marion",displayAuthority:priv?"marion":"nyx",publicAgent:priv?first(fe.publicAgent,out.publicAgent,"Marion"):"Nyx",surfaceAgent:priv?first(fe.surfaceAgent,out.surfaceAgent,"Marion"):"Nyx"};out.publicAgent=priv?first(out.publicAgent,"Marion"):"Nyx";out.surfaceAgent=priv?first(out.surfaceAgent,"Marion"):"Nyx";out.userFacingAgent=out.surfaceAgent;out.meta={...obj(out.meta),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,currentTurnPromptHash:hashText(prompt),currentTurnBound:true,semanticAuthority:"marion",displayAuthority:priv?"marion":"nyx",selectedCandidatePath:chosen.path,identityFallbackAllowed:identityPrompt(prompt),publicIdentityProtected:!priv};out.diagnostics={...obj(out.diagnostics),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,currentTurnBound:true,semanticCandidateSelected:true,selectedCandidatePath:chosen.path,identityFallbackRejected:false};return out}
+  function postprocess(result,input){
+    // V10 is semantic selection, not authority creation. A signed response can
+    // only be projected from its already-certified canonical reply.
+    if(!result||typeof result!=="object"||Array.isArray(result))return result;
+    const out=obj(result),fe=obj(out.finalEnvelope);
+    // Prompt provenance must come from the request, never the signed output.
+    // The output message/text aliases contain the answer, not the user prompt.
+    const prompt=promptOf(input),priv=privateTurn(input)||privateTurn(out);
+    // Preserve explicit upstream denial regardless of any answer-looking alias.
+    if(out.ok===false||out.final===false||out.marionFinal===false||
+       out.canEmit===false||out.requiresRetry===true||
+       fe.ok===false||fe.final===false||fe.marionFinal===false||
+       fe.canEmit===false||fe.requiresRetry===true)return result;
+    if(!trustOf(out)||out.ok!==true||out.currentTurnBound!==true||
+       out.semanticAuthority!=="marion"||fe.currentTurnBound!==true||
+       fe.semanticAuthority!=="marion"||
+       obj(fe.completionStatus).complete!==true||
+       obj(fe.adaptiveTrustVerification).allowEmit!==true||
+       !validateReplyContract(fe).ok)return result;
+    const reply=first(fe.reply);
+    if(!validCandidate(reply,prompt,priv))return reject(result,prompt,"marion_final_reply_missing_or_invalid");
+    if(!priv&&!identityPrompt(prompt)&&genericNyxIdentity(reply))
+       return reject(result,prompt,"nyx_identity_fallback_rejected_for_non_identity_turn");
+    // Do not rewrite the certified reply. Later alias projection only fills
+    // missing fields from the exact already-signed text.
+    const aliasKeys=["reply","text","answer","output","response","message",
+      "publicReply","visibleReply","displayReply","directReply","finalReply","authoritativeReply"];
+    const payload=obj(out.payload);
+    for(const holder of [out,payload,fe])
+      for(const key of aliasKeys)
+        if(typeof holder[key]==="string"&&holder[key]&&holder[key]!==reply)
+          return reject(result,prompt,"signed_reply_alias_mismatch");
+    return result;
+  }
 
   function create(input={}){const prepared=prepare(obj(input));if(!priorCreate)return reject(prepared,promptOf(prepared),"final_envelope_builder_unavailable");let value;try{value=priorCreate.call(this,prepared)}catch(err){return reject(prepared,promptOf(prepared),"final_envelope_builder_exception")};const apply=v=>postprocess(v,prepared);return value&&typeof value.then==="function"?value.then(apply).catch(()=>reject(prepared,promptOf(prepared),"final_envelope_builder_rejected")):apply(value)}
   function errorEnvelope(input={}){const s=obj(input),prompt=promptOf(s),code=first(s.code,s.error,"MARION_FINAL_ERROR");return {ok:false,statusCode:Number(s.statusCode)||502,final:false,marionFinal:false,handled:true,canEmit:false,awaitingMarion:true,requiresRetry:true,recoverySuggested:true,error:code,reason:code,reply:"",text:"",answer:"",output:"",response:"",message:"",spokenText:"",payload:{final:false,marionFinal:false,canEmit:false,awaitingMarion:true,requiresRetry:true},finalEnvelope:{final:false,marionFinal:false,canEmit:false,requiresRetry:true,recoverySuggested:true,source:"marion",contractVersion:"nyx.marion.error/1.0",completionStatus:{complete:false,stabilized:false,actionableReply:false,requiresRetry:true,recoverySuggested:true,reason:code}},meta:{...obj(s.meta),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,currentTurnPromptHash:hashText(prompt),semanticAuthority:"awaiting_marion",displayAuthority:privateTurn(s)?"marion":"nyx",error:code},diagnostics:{...obj(s.diagnostics),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,error:code,noUserFacingDiagnostics:true}}
   }
-  function aliases(packet={}){const s=obj(packet),prompt=promptOf(s),chosen=choose(s,prompt),preTrusted=s.final===true&&s.marionFinal===true&&obj(s.finalEnvelope).final===true&&obj(s.finalEnvelope).marionFinal===true&&s.requiresRetry!==true;if(!chosen){return preTrusted?reject(s,prompt,"alias_projection_missing_reply"):s}if(!privateTurn(s)&&!identityPrompt(prompt)&&genericNyxIdentity(chosen.reply))return reject(s,prompt,"alias_projection_identity_fallback_rejected");let out=putAliases(s,chosen.reply,{trusted:preTrusted,emit:preTrusted&&s.canEmit!==false});out.meta={...obj(out.meta),marionNyxFinalAuthorityGateVersion:PATCH_VERSION,aliasProjectionOnly:true,selectedCandidatePath:chosen.path,semanticAuthority:preTrusted?"marion":"unverified",displayAuthority:privateTurn(s)?"marion":"nyx"};if(!preTrusted){out.final=false;out.marionFinal=false;out.canEmit=false}return out}
+  function aliases(packet={}){
+    // The public alias helper never creates authority or rewrites a signed reply.
+    const s=obj(packet),fe=obj(s.finalEnvelope);
+    if(s.ok!==true||s.final!==true||s.marionFinal!==true||
+       s.currentTurnBound!==true||s.semanticAuthority!=="marion"||
+       s.requiresRetry===true||s.canEmit===false||
+       fe.final!==true||fe.marionFinal!==true||
+       !validateReplyContract(fe).ok)return packet;
+    const reply=fe.reply,payload=obj(s.payload);
+    const fields=["authoritativeReply","reply","text","answer","output","response",
+      "message","publicReply","visibleReply","displayReply","directReply","finalReply"];
+    for(const holder of [s,payload,fe])
+      for(const key of fields)
+        if(typeof holder[key]==="string"&&holder[key]&&holder[key]!==reply)
+          return reject(packet,promptOf(s),"signed_reply_alias_mismatch");
+    const a={};for(const key of fields)a[key]=reply;
+    return {...s,...a,payload:{...payload,...a},finalEnvelope:{...fe,...a}};
+  }
+
   function isFinal(value={}){const v=obj(value),fe=Object.keys(obj(v.finalEnvelope)).length?obj(v.finalEnvelope):v;if(fe.final!==true||fe.marionFinal!==true||fe.canEmit===false||fe.requiresRetry===true)return false;const reply=first(fe.reply,v.reply),prompt=promptOf(v);if(!validCandidate(reply,prompt,privateTurn(v)))return false;if(!privateTurn(v)&&!identityPrompt(prompt)&&genericNyxIdentity(reply))return false;if(priorIsFinal){try{return !!priorIsFinal.call(this,v)}catch(_){return false}}return true}
 
   api.createMarionFinalEnvelope=create;
@@ -6388,7 +6527,26 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
   function T(v){return marionSafeCleanText(v)}
   function fast(i){const x=O(i),m=O(x.meta);return x.singlePassPublicKnowledge===true||m.singlePassPublicKnowledge===true}
   function generic(v){const t=T(v).toLowerCase();return /^(?:i[’']?m nyx,? the public sandblast assistant|i[’']?m nyx,? the public sandblast guide|hello\.? i[’']?m nyx)/i.test(t)||/\b(?:send the next target|what are we working on|give me the exact target|i[’']?m here,? mac)\b/i.test(t)}
-  function build(i){const x=O(i),routing=normalizeRouting(x),domain=compactKey(routing.knowledgeDomain||routing.domain),reply=T(x.reply||x.authoritativeReply||x.displayReply||x.text||x.answer||x.output||x.response||x.message),prompt=T(x.rawUserText||x.userText||x.prompt||x.query||x.inputText||x.message);if(!SIX_KNOWLEDGE_DOMAINS.includes(domain)||!reply||reply.length<8||generic(reply)||isDiagnosticReply(reply)||isSoftRecoveryReply(reply)||isPromptEchoReply(reply,prompt))return null;const turnId=T(x.turnId||O(x.meta).turnId),sessionId=T(x.sessionId||x.conversationId),replySignature=T(x.replySignature||hashText(reply)),createdAt=nowIso(),sig=buildFinalSignature({reply,turnId,replySignature,bridgeVersion:T(O(x.meta).bridgeVersion||x.bridgeVersion),composerVersion:T(O(x.meta).composerVersion||x.composerVersion)}),timing=O(O(x.meta).marionTiming),dc=O(routing.domainConfidence),trust={version:ADAPTIVE_TRUST_VERIFICATION_VERSION,ok:true,allowEmit:true,userVisible:false,noUserFacingDiagnostics:true,domain,highStakes:isHighStakesDomain(domain),confidence:clamp01(dc.confidence,.995),confidenceBand:"high",cautionSuggested:isHighStakesDomain(domain),sixDomainAuthorized:true,clarificationRequired:false,diagnosticLeakBlocked:false,softRecoveryBlocked:false,hardFailureBlocked:false,reasons:[],action:"emit",finalAuthorityPreserved:true,checkedAt:createdAt};const fe={ok:true,final:true,marionFinal:true,handled:true,canEmit:true,awaitingMarion:false,requiresRetry:false,recoverySuggested:false,source:"marion",authority:"marionFinalEnvelope",signature:FINAL_SIGNATURE,requiredSignature:REQUIRED_CHAT_ENGINE_SIGNATURE,contractVersion:CONTRACT_VERSION,envelopeVersion:VERSION,marionFinalSignature:sig,finalSignature:sig,replySignature,turnId,sessionId,createdAt,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,displayReply:reply,visibleReply:reply,publicReply:reply,directReply:reply,finalReply:reply,spokenText:T(x.spokenText||reply),intent:"domain_question",domain,knowledgeDomain:domain,routing:{...routing,domain,knowledgeDomain:domain,intent:"domain_question",endpoint:CANONICAL_ENDPOINT,fastPathEligible:true,singlePassRequired:true},adaptiveTrustVerification:trust,completionStatus:{complete:true,stabilized:true,actionableReply:true,adaptiveTrustVerified:true,completionConfidence:.995,requiresRetry:false,recoverySuggested:false,reason:"single_pass_public_knowledge_complete"},completionConfidence:.995,currentTurnBound:true,semanticAuthority:"marion",displayAuthority:"nyx",publicAgent:"Nyx",surfaceAgent:"Nyx",publicUsersCanAddressMarion:false,meta:{...O(x.meta),freshMarionFinal:true,singleFinalAuthority:true,singlePassPublicKnowledge:true,publicKnowledgeFastEnvelopeVersion:V,currentTurnBound:true,semanticAuthority:"marion",displayAuthority:"nyx",marionTiming:timing,noUserFacingDiagnostics:true}};return{...fe,payload:{reply,text:reply,message:reply,answer:reply,output:reply,response:reply,displayReply:reply,visibleReply:reply,publicReply:reply,directReply:reply,finalReply:reply,spokenText:fe.spokenText,final:true,marionFinal:true,handled:true,canEmit:true,requiresRetry:false,finalEnvelope:fe},finalEnvelope:fe,packet:{final:true,marionFinal:true,handled:true,routing:fe.routing,synthesis:{reply,text:reply,answer:reply,output:reply,spokenText:fe.spokenText,final:true,marionFinal:true,signature:sig},meta:{singlePassPublicKnowledge:true,publicKnowledgeFastEnvelopeVersion:V}},transport:{jsonSafe:true,socketSafe:true,renderReady:true,reconnectSafe:true,shouldReconnect:false,deliveryTiming:"single_final_packet"},ui:{renderReady:true,shouldReconnect:false,connectionState:"ready",awaitMore:false},diagnostics:{publicKnowledgeFastEnvelopeVersion:V,singlePassPublicKnowledge:true,currentTurnBound:true,noUserFacingDiagnostics:true},meta:fe.meta}}
+  function build(i){
+    // Public fast-path may route a prepared reply, but cannot construct its own
+    // final signatures, completion approvals or trust results.
+    const x=O(i),routing=normalizeRouting(x);
+    const domain=compactKey(routing.knowledgeDomain||routing.domain);
+    if(!fast(x)||!SIX_KNOWLEDGE_DOMAINS.includes(domain)||
+       x.privateAdminConversation===true||x.marionAdminConversation===true||
+       x.directMarionAdminInterface===true||x.authenticatedOperator===true)return null;
+    const reply=T(x.reply||x.authoritativeReply||x.displayReply||x.text||x.answer);
+    if(!reply||reply.length<8||generic(reply)||isDiagnosticReply(reply)||
+       isSoftRecoveryReply(reply)||isPromptEchoReply(reply,T(x.rawUserText||x.userText||x.prompt||x.query)))return null;
+    if(x.currentTurnBound!==true||T(x.semanticAuthority).toLowerCase()!=="marion"||
+       !T(x.turnId||O(x.meta).turnId))return null;
+    // The canonical builder is the sole signer and independently computes
+    // the reply hash, completion, current turn binding and adaptive trust.
+    return __marionCanonicalCoreFinalBuilder({...x,reply,domain,
+      routing:{...routing,domain,knowledgeDomain:domain},
+      meta:{...O(x.meta),singlePassPublicKnowledge:true}});
+  }
+
   function create(input={}){if(fast(input)){const x=build(input);if(x)return sanitizeFinalEnvelope(x)}return prior?prior.apply(this,arguments):createMarionErrorEnvelope({error:"final_envelope_builder_unavailable"})}
   api.createMarionFinalEnvelope=create;api.buildResponse=create;api.createResponse=create;api.finalizeTurn=create;api.default=create;
   api.buildPublicKnowledgeFastEnvelope=build;
@@ -6529,16 +6687,17 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
   }
   function sync(v,input){
     if(!v||typeof v!=="object")return v;
-    const x=O(v),p=O(x.payload),f=O(x.finalEnvelope),prompt=promptOf(input)||promptOf(x);
+    const x=O(v),p=O(x.payload),f=O(x.finalEnvelope);
     if(!claimsFinal(x))return x;
-    const reply=pick(x,prompt);
-    if(!reply)return reject(x,input);
-    const aliases={authoritativeReply:reply,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,displayReply:reply,visibleReply:reply,publicReply:reply,directReply:reply,finalReply:reply,spokenText:T(x.spokenText||reply),speechText:T(x.speechText||x.spokenText||reply)};
-    return {...x,...aliases,ok:x.ok!==false,final:true,marionFinal:true,handled:true,canEmit:x.canEmit!==false,awaitingMarion:false,requiresRetry:false,recoverySuggested:false,
-      payload:{...p,...aliases,final:true,marionFinal:true,handled:true,canEmit:p.canEmit!==false,awaitingMarion:false,requiresRetry:false},
-      finalEnvelope:{...f,...aliases,final:true,marionFinal:true,handled:true,canEmit:f.canEmit!==false,awaitingMarion:false,requiresRetry:false,recoverySuggested:false,currentTurnBound:true,semanticAuthority:"marion",replyAuthority:"marionFinalEnvelope"},
-      meta:{...O(x.meta),finalEnvelopeNonemptyAuthorityInvariantVersion:V,currentTurnBound:true,semanticAuthority:"marion",displayAuthority:"nyx",authoritativeReplyPresent:true,noUserFacingDiagnostics:true},
-      diagnostics:{...O(x.diagnostics),finalEnvelopeNonemptyAuthorityInvariantVersion:V,authoritativeReplyPresent:true,emptyFinalBlocked:true,noUserFacingDiagnostics:true}};
+    // A certified packet's answer aliases cannot serve as prompt evidence.
+    const prompt=input===v ? extractPromptForEnvelopeSelection(input) : promptOf(input);
+    const denied=[x,p,f].some(y=>y.ok===false||y.blocked===true||y.canEmit===false||y.requiresRetry===true||y.final===false||y.marionFinal===false);
+    if(denied)return x;
+    // This layer checks existing authority only; never select a new reply,
+    // clear recovery flags, or manufacture finality after canonical signing.
+    if(x.ok!==true||x.final!==true||x.marionFinal!==true||
+       !validateReplyContract(f).ok||bad(f.reply,prompt))return reject(x,input);
+    return x;
   }
   function wrap(fn){
     return function(){
@@ -6615,6 +6774,16 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
     }
     if(!reply)return x;
     const aliases={authoritativeReply:reply,reply,text:reply,answer:reply,output:reply,response:reply,message:reply,displayReply:reply,visibleReply:reply,publicReply:reply,directReply:reply,finalReply:reply,spokenText:T(x.spokenText||reply),speechText:T(x.speechText||x.spokenText||reply)};
+    // Never promote a public-facing alias into authority. Only a previously
+    // validated final may have its presentation fields synchronized.
+    const certified = x.ok !== false && x.final === true && x.marionFinal === true &&
+      x.canEmit !== false && f.currentTurnBound === true &&
+      f.semanticAuthority === "marion" &&
+      validateReplyContract(f).ok &&
+      safeObj(f.completionStatus).complete !== false &&
+      hashText(reply) === safeStr(f.replySignature) &&
+      reply === safeStr(f.reply);
+    if (!certified) return x;
     return {...x,...aliases,short:"",debugShort:"",ok:x.ok!==false,final:true,marionFinal:true,handled:true,canEmit:true,awaitingMarion:false,requiresRetry:false,recoverySuggested:false,
       payload:{...p,...aliases,short:"",debugShort:"",final:true,marionFinal:true,handled:true,canEmit:true,requiresRetry:false},
       finalEnvelope:{...f,...aliases,short:"",debugShort:"",final:true,marionFinal:true,handled:true,canEmit:true,requiresRetry:false,currentTurnBound:true,semanticAuthority:"marion",displayAuthority:"nyx",replyAuthority:"marionFinalEnvelope"},
@@ -6626,3 +6795,495 @@ const c=new WeakMap;for(const n of["createMarionFinalEnvelope","buildResponse","
   api.__marionFinalEnvelopePublicNetworkAuthorityR15=true;
 })();
 /* MARION_FINAL_ENVELOPE_PUBLIC_NETWORK_AUTHORITY_R15_END */
+
+/* MARION_PRIVATE_FINAL_FAIL_CLOSED_R1_START
+ * Last exported boundary: a holding/diagnostic response must never be turned
+ * into a successful final by a later alias/transport wrapper. This does not
+ * manufacture a final from Neon advice or client-provided content.
+ */
+(function marionPrivateFinalFailClosedR1(){
+  "use strict";
+  const api = module.exports;
+  const V = "nyx.marion.privateFinalFailClosed/1.0";
+  if (!api || api.__marionPrivateFinalFailClosedR1) return;
+  const names = ["createMarionFinalEnvelope", "buildResponse", "createResponse", "finalizeTurn", "safeResponse", "attachVisibleReplyAliases"];
+  const holding = /\b(?:holding[_ -]?reply|awaiting[_ -]?composer[_ -]?final|awaiting[_ -]?marion|final[_ -]?envelope[_ -]?missing|marion[_ -]?did[_ -]?not[_ -]?return|please[_ -]?retry|response[_ -]?path[_ -]?was[_ -]?interrupted|send[_ -]?the[_ -]?same[_ -]?test[_ -]?once[_ -]?more)\b/i;
+  function obj(x){return x && typeof x === "object" && !Array.isArray(x) ? x : {};}
+  function text(x){return typeof x === "string" ? x.replace(/\s+/g," ").trim() : "";}
+  function fail(x){
+    const v = obj(x), p = obj(v.payload), e = obj(v.finalEnvelope);
+    const blank = { authoritativeReply:"", reply:"", text:"", answer:"", response:"", output:"", message:"", publicReply:"", visibleReply:"", displayReply:"", directReply:"", finalReply:"", spokenText:"", speechText:"" };
+    const flags = { ok:false, final:false, marionFinal:false, canEmit:false, awaitingMarion:true, requiresRetry:true, recoverySuggested:true };
+    return { ...v, ...blank, ...flags, statusCode:502, error:"marion_authoritative_final_unavailable", failureClass:"holding_reply_no_authoritative_final", payload:{...p,...blank,...flags}, finalEnvelope:{...e,...blank,...flags,completionStatus:{...obj(e.completionStatus),complete:false,actionableReply:false,requiresRetry:true,recoverySuggested:true}}, diagnostics:{...obj(v.diagnostics),privateFinalFailClosedVersion:V,noUserFacingDiagnostics:true,holdingReplyRejected:true} };
+  }
+  function guard(value){
+    if (!value || typeof value !== "object") return value;
+    const v=obj(value), p=obj(v.payload), e=obj(v.finalEnvelope), diag=obj(v.diagnostics);
+    const reply=text(v.authoritativeReply || e.authoritativeReply || p.authoritativeReply || v.finalReply || v.reply || e.reply || p.reply);
+    const priorFailure = v.ok===false || v.requiresRetry===true || e.requiresRetry===true || v.canEmit===false || e.canEmit===false || obj(v.completionStatus).complete===false || obj(e.completionStatus).complete===false;
+    const holdingKind = [v.replyKind,v.runtimeReplyKind,v.failureClass,v.error,diag.runtimeReplyKind,diag.failureClass].some(x => holding.test(text(x)));
+    const badReply = !reply || reply.length < 8 || holding.test(reply) || isSoftRecoveryReply(reply) || isDiagnosticReply(reply) || isTelemetryLeakText(reply) || isExcessExpressionReply(reply);
+    if ((priorFailure || holdingKind || badReply) && (v.final===true || v.marionFinal===true || e.final===true || e.marionFinal===true || v.canEmit===true)) return fail(v);
+    return value;
+  }
+  for (const name of names){
+    const fn=api[name];
+    if (typeof fn!=="function") continue;
+    api[name]=function(){ const result=fn.apply(this,arguments); return result && typeof result.then==="function" ? result.then(guard) : guard(result); };
+  }
+  api.MARION_PRIVATE_FINAL_FAIL_CLOSED_VERSION=V;
+  api.__marionPrivateFinalFailClosedR1=true;
+})();
+/* MARION_PRIVATE_FINAL_FAIL_CLOSED_R1_END */
+
+/* MARION_CANONICAL_FINAL_BUILDER_RECOVERY_R2_START
+ * No final may be rebuilt from a candidate after the downstream validators
+ * rejected it. The original certified result, including async results, is
+ * propagated unchanged. Signing remains the responsibility of the canonical
+ * builder within the established policy pipeline.
+ */
+(function marionCanonicalFinalBuilderRecoveryR2(){
+  "use strict";
+  const api = module.exports;
+  if (!api || typeof api.createMarionFinalEnvelope !== "function") return;
+  const prior = api.createMarionFinalEnvelope;
+  function identity(input) { return prior.apply(this, arguments); }
+  api.createMarionFinalEnvelope = identity;
+  for (const key of ["buildResponse", "createResponse", "finalizeTurn"]) {
+    api[key] = identity;
+  }
+  api.MARION_CANONICAL_FINAL_BUILDER_RECOVERY_VERSION = "marion.canonicalFinalBuilderRecovery/2.0-no-post-rejection-resign";
+})();
+/* MARION_CANONICAL_FINAL_BUILDER_RECOVERY_R2_END */
+
+/* MARION_AUTHORITY_REPAIR_TERMINAL_DENIAL_GUARD_R1_START
+ * Protect response aliases from promoting explicit upstream denials.
+ * No new signer, credential or authentication role is introduced here.
+ */
+(function marionAuthorityRepairTerminalDenialGuard(){
+  "use strict";
+  const api=module.exports;
+  function obj(x){return x&&typeof x==="object"&&!Array.isArray(x)?x:{};}
+  function denied(x){const v=obj(x),f=obj(v.finalEnvelope),p=obj(v.payload);
+    const bad=y=>y.ok===false||y.blocked===true||y.canEmit===false||y.requiresRetry===true||
+      y.awaitingMarion===true||y.currentTurnBound===false||y.finalEnvelopeTrusted===false||
+      obj(y.completionStatus).complete===false||obj(y.adaptiveTrustVerification).allowEmit===false;
+    return bad(v)||bad(f)||bad(p);
+  }
+  function nonEmitting(value){
+    const v=obj(value),f=obj(v.finalEnvelope),p=obj(v.payload);
+    const flags={ok:false,final:false,marionFinal:false,handled:false,canEmit:false,requiresRetry:true,awaitingMarion:true};
+    const clear={authoritativeReply:"",reply:"",text:"",answer:"",output:"",response:"",message:"",visibleReply:"",displayReply:"",publicReply:"",directReply:"",finalReply:"",spokenText:"",speechText:""};
+    return {...v,...flags,...clear,payload:{...p,...flags,...clear},finalEnvelope:{...f,...flags,...clear}};
+  }
+  for(const name of ["createMarionFinalEnvelope","attachVisibleReplyAliases","buildResponse","createResponse","finalizeTurn","safeResponse"]){
+    const prior=api[name];if(typeof prior!=="function")continue;
+    api[name]=function(){const input=arguments[0];if(denied(input))return nonEmitting(input);
+      // Inner decorators may legitimately return a non-final candidate that
+      // the canonical recovery subsequently completes; only block explicit
+      // upstream denial here rather than treating that intermediate as proof.
+      return prior.apply(this,arguments);
+    };
+  }
+  api.MARION_AUTHORITY_REPAIR_TERMINAL_DENIAL_GUARD_VERSION="marion.authorityRepairTerminalDenialGuard/1.0";
+})();
+/* MARION_AUTHORITY_REPAIR_TERMINAL_DENIAL_GUARD_R1_END */
+
+/* MARION_FINAL_AUTHORITY_TERMINAL_VERIFICATION_R2_START
+ * Final fail-closed authority check applied AFTER all legacy decorators.
+ * It never signs, re-creates or upgrades a rejected result. It validates
+ * both asynchronous and synchronous output and leaves certified payloads
+ * untouched, preserving the original transport and speech metadata.
+ */
+(function marionFinalAuthorityTerminalVerificationR2(){
+  "use strict";
+  const api = module.exports;
+  if (!api || api.__marionFinalAuthorityTerminalVerificationR2) return;
+  function obj(x){return x && typeof x === "object" && !Array.isArray(x) ? x : {};}
+  function denied(x){
+    const v=obj(x), f=obj(v.finalEnvelope), p=obj(v.payload);
+    const bad=y=>y.ok===false || y.blocked===true || y.canEmit===false ||
+      y.final===false || y.marionFinal===false || y.requiresRetry===true ||
+      y.recoverySuggested===true || y.awaitingMarion===true ||
+      y.currentTurnBound===false || y.finalEnvelopeTrusted===false ||
+      obj(y.completionStatus).complete===false ||
+      obj(y.adaptiveTrustVerification).allowEmit===false;
+    return bad(v)||bad(f)||bad(p);
+  }
+  function reject(value, code){
+    const v=obj(value), p=obj(v.payload), f=obj(v.finalEnvelope);
+    const empty={authoritativeReply:"",reply:"",text:"",answer:"",message:"",response:"",output:"",visibleReply:"",displayReply:"",finalReply:"",publicReply:"",directReply:"",spokenText:"",speechText:""};
+    const state={ok:false,final:false,marionFinal:false,canEmit:false,awaitingMarion:true,requiresRetry:true,recoverySuggested:true};
+    return {...v,...empty,...state,error:"MARION_FINAL_AUTHORITY_REQUIRED",
+      failureSignature:"MARION_FINAL_AUTHORITY_REQUIRED",
+      // Rejected finals must not persist or expose an accepted-turn state patch.
+      memoryPatch:{},sessionPatch:{},stateSpinePatch:{},continuityAnchor:null,
+      payload:{...p,...empty,...state,memoryPatch:{},sessionPatch:{},stateSpinePatch:{},signature:"",marionFinalSignature:"",finalSignature:"",replySignature:""},
+      finalEnvelope:{...f,...empty,...state,memoryPatch:{},sessionPatch:{},stateSpinePatch:{},signature:"",marionFinalSignature:"",finalSignature:"",replySignature:"",
+        completionStatus:{...obj(f.completionStatus),complete:false,requiresRetry:true,recoverySuggested:true}},
+      diagnostics:{...obj(v.diagnostics),finalAuthorityTerminalReason:code,
+        preTerminalCompletion: {reason:obj(f.completionStatus).reason, complete:obj(f.completionStatus).complete===true},
+        preTerminalTrust: {allowEmit:obj(f.adaptiveTrustVerification).allowEmit===true,reasons:obj(f.adaptiveTrustVerification).reasons},
+        noUserFacingDiagnostics:true}};
+  }
+  function check(result, input, strict){
+    const v=obj(result), f=obj(v.finalEnvelope);
+    marionTraceSessionBinding("terminal_verification_input",v);
+    if (denied(input) || denied(v)) return reject(v, obj(v.diagnostics).finalAuthorityTerminalReason || "explicit_denial");
+    // Helper alias paths may handle draft packets; they must not claim
+    // Marion final authority without a certified final envelope.
+    const claimsFinal = v.final===true || v.marionFinal===true || v.canEmit===true ||
+      f.final===true || f.marionFinal===true || f.canEmit===true;
+    if (!strict && !claimsFinal) return result;
+    // After all legacy wrappers finish, no alias may contradict the signed reply.
+    // Do not fix mismatches by re-signing or by copying a preferred alias.
+    const payload=obj(v.payload);
+    const replyAliases=[v.authoritativeReply,v.reply,v.text,v.displayReply,v.visibleReply,
+      v.finalReply,payload.reply,payload.text,payload.finalReply,
+      f.authoritativeReply,f.reply,f.text,f.displayReply,f.visibleReply,f.finalReply];
+    const aliasDrift=replyAliases.some(x=>typeof x==="string" && x.length>0 && x!==f.reply);
+    if (aliasDrift) return reject(v,"signed_reply_alias_mismatch");
+    // A valid signature on an older turn is not authority for this request.
+    // Compare against the trusted request supplied to this canonical builder;
+    // never infer a missing turn ID from a reply alias or compatibility wrapper.
+    if (strict && typeof input?.sessionId === "string" && input.sessionId.trim() && f.sessionId !== input.sessionId)
+      return reject({...v,diagnostics:{...obj(v.diagnostics),sessionBindingInspection:{
+        requestSessionPresent:true, envelopeSessionPresent:typeof f.sessionId==="string"&&!!f.sessionId.trim(),
+        outerSessionPresent:typeof v.sessionId==="string"&&!!v.sessionId.trim(),
+        outerSessionMatchesRequest:v.sessionId===input.sessionId,
+        nestedSessionMatchesOuter:typeof f.sessionId==="string"&&f.sessionId===v.sessionId,
+        envelopeTurnPresent:typeof obj(f.meta).turnId==="string"&&!!obj(f.meta).turnId,
+        envelopeTurnMatchesRequest:obj(f.meta).turnId===input.turnId,
+        envelopeContractValid:validateReplyContract(f).ok
+      }}},"signed_current_session_mismatch");
+    if (strict && typeof input?.turnId === "string" && input.turnId.trim()) {
+      const certifiedTurn = typeof f.turnId === "string" && f.turnId.trim()
+        ? f.turnId.trim() : (typeof obj(f.meta).turnId === "string" ? obj(f.meta).turnId.trim() : "");
+      if (!certifiedTurn || certifiedTurn !== input.turnId.trim())
+        return reject(v,"signed_current_turn_mismatch");
+    }
+    if (!validateReplyContract(f).ok || f.currentTurnBound !== true ||
+        f.semanticAuthority !== "marion" ||
+        obj(f.completionStatus).complete === false ||
+        obj(f.adaptiveTrustVerification).allowEmit === false ||
+        v.reply !== f.reply || v.marionFinal !== true || v.final !== true ||
+        v.ok !== true || v.canEmit === false ||
+        (v.replySignature && v.replySignature !== f.replySignature)) {
+      return reject(v,"missing_or_mismatched_certified_final");
+    }
+    // The final-authority signature protects the canonical reply. Legacy voice
+    // wrappers sometimes choose a different utterance afterwards; project only
+    // the ALREADY validated signed reply to speech (never re-sign or promote).
+    if (v.spokenText!==f.reply || f.spokenText!==f.reply || payload.spokenText!==f.reply ||
+        (obj(v.speech).textSpeak && obj(v.speech).textSpeak!==f.reply)) {
+      const replacement={...v,spokenText:f.reply,
+        payload:{...payload,spokenText:f.reply},
+        finalEnvelope:{...f,spokenText:f.reply}};
+      if (Object.keys(obj(v.speech)).length) {
+        replacement.speech={...obj(v.speech),textSpeak:f.reply,spokenText:f.reply,
+          textDisplay:f.reply};
+      }
+      return replacement;
+    }
+    return result;
+  }
+  const names=["createMarionFinalEnvelope","buildResponse","createResponse","finalizeTurn","safeResponse","attachVisibleReplyAliases"];
+  for (const name of names){
+    const prior=api[name];if(typeof prior!=="function")continue;
+    const strict=["createMarionFinalEnvelope","buildResponse","createResponse","finalizeTurn"].includes(name);
+    api[name]=function(){
+      const input=arguments[0];
+      if(denied(input))return reject(input,"explicit_upstream_denial");
+      if (strict && (input?.privateAdminConversation===true || input?.marionAdminConversation===true) &&
+          (typeof input.turnId!=="string" || !input.turnId.trim() || typeof input.sessionId!=="string" || !input.sessionId.trim()))
+        return reject({},"private_binding_missing");
+      const result=prior.apply(this,arguments);
+      return result && typeof result.then==="function"
+        ? result.then(v=>check(v,input,strict)) : check(result,input,strict);
+    };
+  }
+  api.MARION_FINAL_AUTHORITY_TERMINAL_VERIFICATION_VERSION="marion.finalAuthorityTerminalVerification/2.0";
+  api.__marionFinalAuthorityTerminalVerificationR2=true;
+})();
+/* MARION_FINAL_AUTHORITY_TERMINAL_VERIFICATION_R2_END */
+
+/* MARION_FINAL_ENVELOPE_SAFETY_TERMINAL_R3_START
+ * Final output invariants after all legacy decorators. No signing or
+ * authority promotion; deny inconsistent packets, including async results.
+ */
+(function marionFinalEnvelopeSafetyTerminalR3(){
+  "use strict";
+  const api=module.exports;
+  const VERSION_R3="marion.finalEnvelope.safetyTerminal/3.0";
+  if(!api||api.__marionFinalEnvelopeSafetyTerminalR3)return;
+  const names=["createMarionFinalEnvelope","buildResponse","createResponse","finalizeTurn","safeResponse","attachVisibleReplyAliases"];
+  const obj=v=>v&&typeof v==="object"&&!Array.isArray(v)?v:{};
+  const aliases=["authoritativeReply","reply","text","answer","output","response","message","publicReply","visibleReply","displayReply","directReply","finalReply","spokenText"];
+  const clearAliases=[...aliases,"speechText"];
+  function deny(value,reason){
+    const v=obj(value),f=obj(v.finalEnvelope),p=obj(v.payload),q=obj(v.packet);
+    const blank=Object.fromEntries(clearAliases.map(k=>[k,""]));
+    const flags={ok:false,final:false,marionFinal:false,canEmit:false,awaitingMarion:true,requiresRetry:true,recoverySuggested:true,currentTurnBound:false,semanticAuthority:"unverified"};
+    // Rejection is transitive: never retain a stale signed packet inside a
+    // denied payload, even if the top-level final flags are safely cleared.
+    const scrub=x=>{const source=obj(x);const clean={...source,...blank,...flags,
+      signature:"",marionFinalSignature:"",finalSignature:"",replySignature:"",
+      memoryPatch:{},sessionPatch:{},stateSpinePatch:{}};
+      for(const name of ["finalEnvelope","packet","result","envelope","synthesis"])
+        if(Object.prototype.hasOwnProperty.call(clean,name))delete clean[name];
+      if(Object.prototype.hasOwnProperty.call(clean,"payload"))delete clean.payload;
+      return clean;};
+    return {...scrub(v),...blank,...flags,error:"MARION_FINAL_AUTHORITY_REQUIRED",failureSignature:"MARION_FINAL_AUTHORITY_REQUIRED",signature:"",marionFinalSignature:"",finalSignature:"",replySignature:"",memoryPatch:{},sessionPatch:{},stateSpinePatch:{},continuityAnchor:null,
+      payload:scrub(p),finalEnvelope:{...scrub(f),completionStatus:{...obj(f.completionStatus),complete:false,stabilized:false,actionableReply:false,requiresRetry:true,recoverySuggested:true},adaptiveTrustVerification:{...obj(f.adaptiveTrustVerification),ok:false,allowEmit:false}},
+      packet:{...scrub(q),synthesis:{},memoryPatch:{},sessionPatch:{},meta:{...scrub(q.meta),final:false,marionFinal:false,signature:"",marionFinalSignature:"",replySignature:""}},
+      completionStatus:{...obj(v.completionStatus),complete:false,stabilized:false,actionableReply:false,requiresRetry:true,recoverySuggested:true},
+      adaptiveTrustVerification:{...obj(v.adaptiveTrustVerification),ok:false,allowEmit:false},
+      speech:{...obj(v.speech),enabled:false,silent:true,silentAudio:true,textSpeak:"",textDisplay:""},
+      voice:{...obj(v.voice),speakAllowed:false,privateVoiceReceiveReady:false,speechSyncEnabled:false,spokenText:"",speechText:""},
+      privateVoiceReceive:{ok:false,speakAllowed:false,speechSyncEnabled:false},
+      transport:{...obj(v.transport),renderReady:false},ui:{...obj(v.ui),renderReady:false,awaitMore:true},
+      diagnostics:{...obj(v.diagnostics),noUserFacingDiagnostics:true,finalAuthorityTerminalReason:reason,finalEnvelopeSafetyTerminalVersion:VERSION_R3}};
+  }
+  function failure(v){
+    const f=obj(v.finalEnvelope),p=obj(v.payload),m=obj(f.meta),vm=obj(v.meta);
+    const cs=obj(f.completionStatus),trust=obj(f.adaptiveTrustVerification);
+    const reply=f.reply;
+    if(v.ok!==true||v.final!==true||v.marionFinal!==true||v.canEmit===false||v.requiresRetry===true||v.awaitingMarion===true)return"outer_authority_missing";
+    if(f.ok!==true||f.final!==true||f.marionFinal!==true||f.currentTurnBound!==true||f.semanticAuthority!=="marion"||f.requiresRetry===true||f.canEmit===false)return"envelope_authority_missing";
+    if(v.currentTurnBound!==true||v.semanticAuthority!=="marion")return"outer_current_turn_unbound";
+    if(cs.complete!==true||trust.allowEmit!==true||obj(v.completionStatus).complete===false||obj(v.adaptiveTrustVerification).allowEmit===false)return"completion_or_trust_missing";
+    if(!reply||typeof reply!=="string"||!validateFinalReply(reply,{adaptiveTrustVerification:trust}).ok)return"reply_not_valid";
+    if(!validateReplyContract(f).ok)return"reply_contract_invalid";
+    if(!m.turnId||typeof m.turnId!=="string"||!m.turnId.trim()||vm.turnId&&vm.turnId!==m.turnId)return"turn_identity_missing_or_drifted";
+    const expectedHash=hashText(reply),signature=f.marionFinalSignature||f.finalSignature;
+    if(f.replySignature!==expectedHash||!signature||f.marionFinalSignature!==signature||f.finalSignature!==signature)return"envelope_signature_mismatch";
+    if(!signature.endsWith("::"+m.turnId+"::"+expectedHash))return"signature_turn_mismatch";
+    if(v.marionFinalSignature!==signature||v.replySignature!==expectedHash||v.signature!==FINAL_SIGNATURE)return"outer_signature_mismatch";
+    if(m.replySignature&&m.replySignature!==expectedHash)return"envelope_meta_hash_mismatch";
+    if(p.final===false||p.marionFinal===false||p.canEmit===false||p.requiresRetry===true)return"payload_denied";
+    if(aliases.some(k=>typeof v[k]==="string"&&v[k]&&v[k]!==reply)||aliases.some(k=>typeof p[k]==="string"&&p[k]&&p[k]!==reply)||aliases.some(k=>typeof f[k]==="string"&&f[k]&&f[k]!==reply))return"signed_reply_alias_drift";
+    return"";
+  }
+  function check(value,strict){
+    if(!value||typeof value!=="object")return strict?deny({},"non_packet"):value;
+    const v=obj(value),f=obj(v.finalEnvelope);
+    const claims=v.final===true||v.marionFinal===true||v.canEmit===true||f.final===true||f.marionFinal===true||f.canEmit===true;
+    if(!claims){return strict?deny(v,obj(v.diagnostics).finalAuthorityTerminalReason || "missing_or_rejected_final"):value;}
+    const reason=failure(v);
+    if(reason)return deny(v,reason);
+    // Legacy voice layers may populate an unrelated speechText hint after the
+    // signed final. Correct only this display alias AFTER verifying authority;
+    // never change or regenerate a signed reply or signature.
+    const payload=obj(v.payload),envelope=obj(v.finalEnvelope);
+    if ((typeof v.speechText==="string"&&v.speechText!==envelope.reply)||
+        (typeof payload.speechText==="string"&&payload.speechText!==envelope.reply)||
+        (typeof envelope.speechText==="string"&&envelope.speechText!==envelope.reply)){
+      return {...v,speechText:envelope.reply,
+        payload:{...payload,speechText:envelope.reply},
+        finalEnvelope:{...envelope,speechText:envelope.reply}};
+    }
+    return value;
+  }
+  for(const name of names){
+    const prior=api[name];if(typeof prior!=="function")continue;
+    const strict=["createMarionFinalEnvelope","buildResponse","createResponse","finalizeTurn"].includes(name);
+    api[name]=function(){const result=prior.apply(this,arguments);return result&&typeof result.then==="function"?result.then(v=>check(v,strict)):check(result,strict);};
+  }
+  // The legacy alias chain mutates even valid certified packets before the
+  // terminal guard can inspect them. Bypass it for the exported alias helper;
+  // use the projection-only implementation defined above, followed by V3.
+  api.attachVisibleReplyAliases=function(packet){
+    const checked=check(packet,false);
+    if(!checked||checked.ok!==true||checked.final!==true||checked.marionFinal!==true)return checked;
+    const f=obj(checked.finalEnvelope),p=obj(checked.payload);
+    // Only project from the exact pre-certified reply; never call a legacy
+    // personality/voice rewrite wrapper on a signed packet.
+    const reply=f.reply;
+    const projected={authoritativeReply:reply,reply,text:reply,answer:reply,
+      output:reply,response:reply,message:reply,publicReply:reply,
+      visibleReply:reply,displayReply:reply,directReply:reply,
+      finalReply:reply,spokenText:reply,speechText:reply};
+    return {...checked,...projected,payload:{...p,...projected},
+      finalEnvelope:{...f,...projected}};
+  };
+  // Both legacy public aliases are projections, not additional authority paths.
+  api.safeResponse=api.attachVisibleReplyAliases;
+  api.isMarionFinalEnvelope=function(value){
+    const v=obj(value),f=Object.keys(obj(v.finalEnvelope)).length?obj(v.finalEnvelope):v;
+    // A valid nested certificate does not override contradictory outer denial.
+    if (f !== v && [v,obj(v.payload)].some(node => node.ok===false || node.final===false ||
+        node.marionFinal===false || node.canEmit===false || node.blocked===true ||
+        node.requiresRetry===true || node.awaitingMarion===true || node.recoverySuggested===true)) return false;
+    if (f !== v && [v,obj(v.payload)].some(node => aliases.some(k =>
+        typeof node[k]==="string" && node[k].length>0 && node[k]!==f.reply))) return false;
+    return validateReplyContract(f).ok && f.ok===true && f.final===true &&
+      f.marionFinal===true && f.currentTurnBound===true &&
+      f.semanticAuthority==="marion" && obj(f.completionStatus).complete===true &&
+      obj(f.adaptiveTrustVerification).allowEmit===true &&
+      typeof obj(f.meta).turnId==="string" && !!obj(f.meta).turnId.trim() &&
+      typeof f.reply==="string" &&
+      f.replySignature===hashText(f.reply) &&
+      typeof f.marionFinalSignature==="string" &&
+      f.marionFinalSignature.endsWith("::"+f.meta.turnId+"::"+f.replySignature);
+  };
+  api.MARION_FINAL_ENVELOPE_SAFETY_TERMINAL_VERSION=VERSION_R3;
+  api.__marionFinalEnvelopeSafetyTerminalR3=true;
+})();
+/* MARION_FINAL_ENVELOPE_SAFETY_TERMINAL_R3_END */
+
+/* MARION_FINANCE_FINALIZER_REJECTION_PROVENANCE_R1_START
+ * Read-only, fail-closed rejection provenance for the canonical builder.
+ * Never creates signatures, upgrades authority flags, or copies user text into
+ * diagnostics. This sits AFTER the existing terminal denial and safety guards.
+ */
+(function marionFinanceFinalizerRejectionProvenanceR1() {
+  'use strict';
+  const api = module.exports;
+  if (api.__marionFinanceFinalizerRejectionProvenanceR1) return;
+  const object = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  const bool = v => v === true;
+  const allowedReasons = new Set([
+    'explicit_upstream_denial','missing_or_mismatched_certified_final',
+    'signed_current_turn_mismatch','signed_reply_alias_mismatch',
+    'outer_authority_missing','envelope_authority_missing',
+    'outer_current_turn_unbound','completion_or_trust_missing',
+    'reply_not_valid','reply_contract_invalid','turn_identity_missing_or_drifted',
+    'envelope_signature_mismatch','signature_turn_mismatch',
+    'outer_signature_mismatch','envelope_meta_hash_mismatch',
+    'payload_denied','signed_reply_alias_drift','missing_or_rejected_final',
+    'non_packet','explicit_denial','signed_current_session_mismatch','private_binding_missing','conversation_flow_binding_conflict'
+  ]);
+  const safeReason = value => allowedReasons.has(value) ? value : 'unspecified_rejection';
+  // Restrict observability to stable code tokens to avoid carrying user content.
+  const safePolicyCode = value => typeof value==='string' &&
+    /^[a-z][a-z0-9_:-]{0,64}$/.test(value) ? value : 'unknown';
+  const safePolicyCodes = values => Array.isArray(values)
+    ? values.map(safePolicyCode).filter(v=>v!=='unknown').slice(0,12) : [];
+  const original = api.createMarionFinalEnvelope;
+  if (typeof original !== 'function') return;
+  function annotate(output, input) {
+    const v=object(output), f=object(v.finalEnvelope);
+    const accepted=v.ok===true && v.final===true && v.marionFinal===true &&
+      f.ok===true && f.final===true && f.marionFinal===true &&
+      f.currentTurnBound===true && f.semanticAuthority==='marion' &&
+      object(f.completionStatus).complete===true &&
+      object(f.adaptiveTrustVerification).allowEmit===true;
+    if (accepted || !output || typeof output !== 'object') return output;
+    const src=object(input), meta=object(src.meta), diagnostics=object(src.diagnostics);
+    const routing=object(src.routing), confidence=object(src.domainConfidence || routing.domainConfidence);
+    const concierge=object(src.domainConcierge || routing.domainConcierge);
+    const eDiagnostics=object(v.diagnostics);
+    const nested=object(f.diagnostics);
+    const code=eDiagnostics.finalAuthorityTerminalReason || nested.finalAuthorityTerminalReason;
+    // A private execution candidate is supplied directly as input.reply.
+    // Do not mistake an absent optional _internal extractor for an empty reply.
+    const candidate=typeof src.reply==='string' ? src.reply :
+      (typeof api._internal?.extractReply==='function' ? api._internal.extractReply(src) : '');
+    const validation=typeof api.validateFinalReply==='function'
+      ? api.validateFinalReply(candidate,{diagnostics,meta}) : {reasons:[]};
+    const replyReasons=Array.isArray(validation.reasons)
+      ? validation.reasons.filter(x=>typeof x==='string' && /^[a-z_]{1,65}$/.test(x)).slice(0,20) : [];
+    // These are evidence only. In particular, caller-supplied flags never grant trust.
+    const provenance={
+      version:'marion.finalizerRejectionProvenance/1.0',
+      terminalReason:safeReason(code),
+      candidateReplyPresent:typeof candidate==='string' && candidate.trim().length>0,
+      replyValidationReasons:replyReasons,
+      turnIdPresent:typeof src.turnId==='string' && src.turnId.trim().length>0,
+      sessionIdPresent:typeof src.sessionId==='string' && src.sessionId.trim().length>0,
+      turnMetaConsistent:!src.turnId || !meta.turnId || src.turnId===meta.turnId,
+      currentTurnBound:bool(src.currentTurnBound),
+      semanticAuthorityMarion:src.semanticAuthority==='marion',
+      composerDiagnosticErrorPresent:!!(diagnostics.error || meta.error),
+      upstreamFatal:bool(diagnostics.fatal) || bool(meta.fatal),
+      upstreamRetry:bool(src.requiresRetry) || bool(src.recoveryRequired),
+      upstreamBlocked:bool(src.blocked) || bool(src.awaitingMarion),
+      domainConfidencePresent:Object.keys(confidence).length>0,
+      conciergeClarifierRequired:bool(concierge.needsClarifier),
+      conciergeFailClosed:bool(concierge.failClosed),
+      envelopeContractReasons:Array.isArray(object(f.validation).replyContract?.reasons)
+        ? object(f.validation).replyContract.reasons.filter(x=>typeof x==='string' && /^[a-z_]{1,65}$/.test(x)).slice(0,20)
+        : [],
+      // Distinguish a real policy rejection from a downstream terminal scrub.
+      // Report only allowlisted machine codes, never a prompt, reply, identifier,
+      // signature, credential or free-form exception message.
+      completionReason: safePolicyCode(object(eDiagnostics.preTerminalCompletion).reason || object(f.completionStatus).reason),
+      completionComplete: bool(object(f.completionStatus).complete),
+      trustAllowEmit: bool(object(f.adaptiveTrustVerification).allowEmit),
+      trustReasons: safePolicyCodes(object(eDiagnostics.preTerminalTrust).reasons || object(f.adaptiveTrustVerification).reasons),
+      finalReplyReasons: safePolicyCodes(object(object(f.validation).finalReply).reasons),
+      inputDiagnosticCodes: safePolicyCodes([diagnostics.errorCode,diagnostics.failureCode,meta.errorCode]),
+      upstreamRetryMarker: bool(src.requiresRetry) || bool(src.recoveryRequired),
+      upstreamAwaiting: bool(src.awaitingMarion)
+    };
+    return {...v,diagnostics:{...eDiagnostics,financeFinalizerProvenance:provenance,
+      noUserFacingDiagnostics:true}};
+  }
+  api.createMarionFinalEnvelope=function() {
+    const input=arguments[0], args=arguments, receiver=this;
+    const execute=()=>{
+      const result=original.apply(receiver,args);
+      const done=value=>{
+        const out=annotate(value,input), trace=marionSessionTraceStorage.getStore();
+        if(!trace||!out||typeof out!=="object"||out.ok===true&&out.final===true)return out;
+        return {...out,diagnostics:{...object(out.diagnostics),sessionBindingStages:trace.steps.slice()}};
+      };
+      return result&&typeof result.then==='function'?result.then(done):done(result);
+    };
+    if(input&&typeof input.sessionId==='string'&&input.sessionId&&typeof input.turnId==='string'&&input.turnId&&
+      (input.privateAdminConversation===true||input.marionAdminConversation===true||input.directMarionAdminInterface===true)){
+      return marionSessionTraceStorage.run({sessionId:input.sessionId,turnId:input.turnId,steps:[]},()=>{
+        marionTraceSessionBinding("builder_entry",input,true);return execute();
+      });
+    }
+    return execute();
+  };
+  for(const name of ['buildResponse','createResponse','finalizeTurn']) {
+    // Canonical export aliases must share the same diagnostics, while preserving
+    // the underlying legacy chain rather than re-entering it a second time.
+    if(api[name]===original) api[name]=api.createMarionFinalEnvelope;
+  }
+  api.MARION_FINANCE_FINALIZER_REJECTION_PROVENANCE_VERSION='1.0';
+  api.__marionFinanceFinalizerRejectionProvenanceR1=true;
+})();
+/* MARION_FINANCE_FINALIZER_REJECTION_PROVENANCE_R1_END */
+
+/* MARION_CANONICAL_EXPORT_ALIAS_INTEGRITY_R1_START
+ * Every builder alias uses the same fully wrapped terminal policy path.
+ * Projection-only helpers remain separate and cannot create authority.
+ */
+(function canonicalExportAliasIntegrityR1(){
+  const api = module.exports;
+  if (!api || typeof api.createMarionFinalEnvelope !== "function") return;
+  for (const name of ["buildResponse", "createResponse", "finalizeTurn", "default"]) {
+    api[name] = api.createMarionFinalEnvelope;
+  }
+  api.MARION_CANONICAL_EXPORT_ALIAS_INTEGRITY_VERSION = "marion.canonicalExportAliasIntegrity/1.0";
+})();
+/* MARION_CANONICAL_EXPORT_ALIAS_INTEGRITY_R1_END */
+
+
+/* PHASE6B_STAGE9_DIRECT_LEGACY_DENIAL_GUARD */
+(function(){
+  "use strict";
+  const api=module.exports,lock=require("./privateOperatorBoundaryLock.js");
+  const keys=["marionR18CLawApply","marionR18CFinalEnvelopeApply","marionR18CLiveHandlerRepairApply","marionR18CFinalAnswerMaterializerApply","marionR18CFinalAnswerMaterializerProject","marionR18CReplyQueueParityRepairApply","marionR18CReplyQueueParityRepairProject","marionR18CActivePathCohesionApply"];
+  function denied(value){
+    const seen=new WeakSet();let nodes=0;
+    function scan(v,depth){
+      if(!v||typeof v!=="object"||seen.has(v))return false;
+      if(depth>32||++nodes>4096)return true;
+      seen.add(v);
+      if(v.ok===false||v.canEmit===false||v.emit===false||v.blocked===true||v.requiresRetry===true||v.awaitingMarion===true||v.recoveryRequired===true)return true;
+      return ["payload","finalEnvelope","result","packet","data","envelope","response","guardianPacket","marionFinal","marion","output"].some(k=>scan(v[k],depth+1));
+    }
+    return scan(value,0)||lock.isDeniedPacket(value);
+  }
+  for(const key of keys){
+    const original=api[key];if(typeof original!=="function")continue;
+    api[key]=function(value){
+      if(denied(value))return lock.blockedBoundary("stage9_legacy_denial_preserved");
+      return original.apply(this,arguments);
+    };
+  }
+})();
