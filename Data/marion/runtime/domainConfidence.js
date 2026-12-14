@@ -1138,12 +1138,32 @@ function r18abDetectDomainSignals(text="",context={}){
   const cyber=/\b(cyber|cybersecurity|security|protective protocol|least privilege|zero trust|access control|identity|verify identity|secret|token|credential|permission|threat|vulnerability|covert monitoring|autonomous enforcement)\b/i.test(src);
   return {version:R18AB_DOMAIN_CONFIDENCE_VERSION,ai,cyber,active:ai||cyber,noUserFacingDiagnostics:true};
 }
+// Confidence refinements may not remove an existing denial or clarification.
+function dcProtectedProfile(value){
+  const p=safeObj(value);
+  return p.failClosed===true || p.needsClarifier===true || p.ambiguous===true ||
+    p.answerMode==="fail_closed" || p.answerMode==="clarify";
+}
+function dcConflictingLock(value,target){
+  const p=safeObj(value), primary=canonicalDomain(p.primaryDomain||p.selectedDomain||p.domain, "");
+  return !!((p.routeLocked||p.routeLock) && primary && primary!==canonicalDomain(target,""));
+}
 function r18abEnhanceDomainConfidenceProfile(profile={},text="",context={}){
   if(!profile||typeof profile!=="object")return profile;
   const sig=r18abDetectDomainSignals(text||profile.rawText||profile.normalizedUserIntent,context||profile);
   if(!sig.active)return profile;
   const out=Array.isArray(profile)?profile.slice():Object.assign({},profile);
   const target=sig.ai?"ai":"cyber";
+  // Signals are still available to the protective layer, but cannot acquire
+  // contradictory knowledge authority or promote a restricted response.
+  if(dcProtectedProfile(profile)||dcConflictingLock(profile,target)){
+    out.r18abDomainConfidence=sig;
+    out.aiDomainAdaptability=!!out.aiDomainAdaptability||!!sig.ai;
+    out.cyberProtectiveProtocol=!!out.cyberProtectiveProtocol||!!sig.cyber;
+    out.highStakes=!!out.highStakes||!!sig.cyber;
+    out.noUserFacingDiagnostics=true;
+    return out;
+  }
   out.primaryDomain=out.primaryDomain&&out.primaryDomain!=="general_reasoning"?out.primaryDomain:target;
   out.knowledgeDomain=out.knowledgeDomain||target;
   out.confidence=Math.max(Number(out.confidence)||0,sig.ai?0.88:0.91);
@@ -1232,6 +1252,7 @@ function r18cEnhanceLawConfidenceProfile(profile={},text="",context={}){
   const sig=r18cDetectLawConfidenceSignals(text||profile.rawText||profile.normalizedUserIntent||profile.text,context||profile);
   if(!sig.active)return profile;
   const out=Array.isArray(profile)?profile.slice():Object.assign({},profile);
+  if(profile.failClosed===true||profile.answerMode==="fail_closed")return profile;
   const previousPrimary=out.primaryDomain||out.selectedDomain||out.domain||out.primary||"";
   const secondary=Array.from(new Set([...(sig.secondaryDomains||[]),...(Array.isArray(out.secondaryDomains)?out.secondaryDomains:[]),previousPrimary].filter(Boolean).filter(d=>d!=="law"))).slice(0,4);
   const candidates=Array.isArray(out.candidates)?out.candidates.slice():[];
@@ -1443,6 +1464,7 @@ function r18cEnhanceLawConfidenceProfile(profile={},text="",context={}){
     const oldDetect = module.exports.detectCandidates;
     function textFromArgs(a,b){ return H.extractText(a) || H.extractText(b) || H.T(a && (a.rawText || a.text || a.userText || a.prompt), 4000) || H.T(b && (b.rawText || b.text || b.userText || b.prompt), 4000); }
     function promote(profile, text, ctx){
+      if (H.O(profile).failClosed===true || H.O(profile).answerMode==="fail_closed") return profile;
       if (!H.r18cIsLaw(text, ctx)) return profile;
       const p = H.r18cProfile(text, ctx);
       const out = Object.assign({}, H.O(profile), p, {
@@ -1486,3 +1508,72 @@ function r18cEnhanceLawConfidenceProfile(profile={},text="",context={}){
 })();
 /* R18C_FULL_STACK_DOMAIN_CONFIDENCE_WRAP_END */
 
+
+
+/* MARION_ROUND4_MULTIDOMAIN_CONFIDENCE_V1_START */
+(function(){"use strict";try{const md=require("./marionRound4DomainIntegration.js");const api=module.exports;if(!api||api.__marionRound4MultiDomainConfidenceV1)return;const old=api.buildDomainConfidenceProfile;api.buildRound4MultiDomainConfidence=function(input,context){const plan=md.build(input,context);return {version:md.VERSION,primaryDomain:plan.primaryDomain,selectedDomain:plan.primaryDomain,domain:plan.primaryDomain,confidence:plan.primaryDomain?plan.scores[plan.primaryDomain]:0,candidates:plan.domains.map(d=>({domain:d,confidence:plan.scores[d],reasons:["round4_multi_domain_signal"],knowledgeDomain:d})),multiDomainIntegration:plan,ambiguous:false,routeLocked:plan.domains.length>0,failClosed:false,executionAuthorized:false};};if(typeof old==="function")api.buildDomainConfidenceProfile=function(input,context){const base=old.apply(this,arguments);const plan=md.build(input,context);if(plan.domains.length<2||dcProtectedProfile(base)||dcConflictingLock(base,plan.primaryDomain))return base;return Object.assign({},base,{primaryDomain:plan.primaryDomain,selectedDomain:plan.primaryDomain,domain:plan.primaryDomain,knowledgeDomain:plan.primaryDomain,secondaryDomains:plan.secondaryDomains,candidates:plan.domains.map(d=>({domain:d,confidence:plan.scores[d],reasons:["round4_multi_domain_signal"],knowledgeDomain:d})),multiDomainIntegration:plan,ambiguous:false,routeLocked:true,failClosed:false});};api.__marionRound4MultiDomainConfidenceV1=true;}catch(_){}})();
+/* MARION_ROUND4_MULTIDOMAIN_CONFIDENCE_V1_END */
+
+
+/* MARION_ROUND4_CONFIDENCE_STABILITY_V2_START */
+(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4ConfidenceStabilityV2)return;let md=null;try{md=require("./marionRound4DomainIntegration.js")}catch(_){return}const V="nyx.marion.round4.confidenceStability/2.0";api.scoreRound4Domains=function(input,context={}){const p=md.build(input,context);return {version:V,domain:p.primaryDomain,knowledgeDomain:p.primaryDomain,confidence:p.rankedCandidates[0]?p.rankedCandidates[0].confidence:.72,band:"high",ambiguous:false,needsClarifier:false,answerMode:"grounded",candidates:p.rankedCandidates,secondaryDomains:p.secondaryDomains,multiDomainIntegration:p,recomputeProhibited:true,executionAuthorized:false,noUserFacingDiagnostics:true}};api.MARION_ROUND4_CONFIDENCE_STABILITY_VERSION=V;api.__marionRound4ConfidenceStabilityV2=true;
+})();
+/* MARION_ROUND4_CONFIDENCE_STABILITY_V2_END */
+
+
+/* MARION_ROUND4_PAIR_CONFIDENCE_V1_START */
+(function(){"use strict";const api=module.exports;if(!api||api.__marionRound4PairConfidenceV1)return;let pc=null;try{pc=require("./marionRound4PairCohesion.js")}catch(_){return}const names=["score","analyze","evaluate","calculate","scoreDomainConfidence","buildDomainConfidence"];for(const n of names){const fn=api[n];if(typeof fn!=="function"||fn.__r4pair)continue;api[n]=function(){const args=Array.from(arguments),input=args[0],prompt=typeof input==="string"?input:(input&&typeof input==="object"?(input.prompt||input.text||input.message||input.userText||""):""),plan=pc.build(prompt);const done=v=>{if(!v||typeof v!=="object"||plan.domains.length<2||dcProtectedProfile(v)||dcConflictingLock(v,plan.primaryDomain))return v;return Object.assign({},v,{domain:plan.primaryDomain,primaryDomain:plan.primaryDomain,secondaryDomains:plan.secondaryDomains,confidence:Math.max(Number(v.confidence)||0,0.88),ambiguous:false,needsClarifier:false,answerMode:"grounded",multiDomainIntegration:plan,recomputeProhibited:true,executionAuthorized:false});};const r=fn.apply(this,args);return r&&typeof r.then==="function"?r.then(done):done(r)};api[n].__r4pair=true}api.MARION_ROUND4_PAIR_CONFIDENCE_VERSION=pc.VERSION;api.__marionRound4PairConfidenceV1=true;}());
+/* MARION_ROUND4_PAIR_CONFIDENCE_V1_END */
+
+
+/* MARION_ROUND43_SUPPORTING_CONFIDENCE_V1_START */
+(function(){
+"use strict";
+const api=module.exports;
+if(!api||api.__round43SupportConfidence)return;
+const VERSION="nyx.marion.round4.3.supportingConfidence/1.0";
+function t(v){try{return String(v==null?"":v).replace(/\s+/g," ").trim()}catch(_){return""}}
+function prompt(v){
+ if(typeof v==="string")return t(v);
+ if(!v||typeof v!=="object")return"";
+ const r=v.routing&&typeof v.routing==="object"?v.routing:{};
+ const m=v.marionIntent&&typeof v.marionIntent==="object"?v.marionIntent:{};
+ return t(v.text||v.prompt||v.userText||v.message||v.rawText||r.rawTurnText||r.normalizedUserIntent||m.turnText||m.normalizedUserIntent||"");
+}
+function flags(q){
+ const s=t(q).toLowerCase();
+ const law=/\b(licens|rights|contract|jurisdiction|legal|law|privacy|compliance|regulat|copyright)\b/.test(s);
+ const fin=/\b(advertis|revenue|financial|finance|tax|currency|cash flow|forecast|recognition|payment)\b/.test(s);
+ const intl=/\b(international|internationally|territor|country|cross[- ]border|expand)\b/.test(s);
+ const eng=/\b(rewrite|wording|clear|clarity|persuasive|tone|message|english)\b/.test(s);
+ const psy=/\b(psycholog|pressure|manipulat|coerc|persuasion|emotion|behavior)\b/.test(s);
+ const six=/\b(all six|six[- ]domain|launch[- ]readiness|psychology.*english.*ai.*cyber.*law.*finance)\b/.test(s);
+ return {lf:law&&fin&&intl,ep:eng&&psy,six};
+}
+function profile(q){
+ const f=flags(q);
+ if(f.lf)return{version:VERSION,active:true,confidence:.96,confidenceScore:.96,band:"high",confidenceBand:"high",margin:.18,primaryDomain:"law",selectedDomain:"law",secondaryDomains:["finance"],knowledgeDomain:"law",ambiguous:false,routeLocked:true,failClosed:false,needsClarifier:false,answerMode:"grounded",highStakes:true,pairMode:"law_finance_pair",recursiveHandoffProhibited:true,mergedDisclosureSinglePass:true,noCrossDomainBleed:true,noUserFacingDiagnostics:true,executionAuthorized:false,hardStopLayer:28,reason:"round4_3_pair_lock",fallbackReason:"",candidates:[{domain:"law",confidence:.96,reasons:["round4_3_primary"],knowledgeDomain:"law"},{domain:"finance",confidence:.91,reasons:["round4_3_secondary"],knowledgeDomain:"finance"}],updatedAt:Date.now()};
+ if(f.ep)return{version:VERSION,active:true,confidence:.94,confidenceScore:.94,band:"high",confidenceBand:"high",margin:.17,primaryDomain:"english",selectedDomain:"english",secondaryDomains:["psychology"],knowledgeDomain:"english",ambiguous:false,routeLocked:true,failClosed:false,needsClarifier:false,answerMode:"direct",highStakes:false,pairMode:"english_psychology_pair",recursiveHandoffProhibited:true,noCrossDomainBleed:true,noUserFacingDiagnostics:true,executionAuthorized:false,hardStopLayer:28,reason:"round4_4_pair_lock",fallbackReason:"",candidates:[{domain:"english",confidence:.94,reasons:["round4_4_primary"],knowledgeDomain:"english"},{domain:"psychology",confidence:.89,reasons:["round4_4_secondary"],knowledgeDomain:"psychology"}],updatedAt:Date.now()};
+ if(f.six)return{version:VERSION,active:true,confidence:.91,confidenceScore:.91,band:"high",confidenceBand:"high",margin:.12,primaryDomain:"ai",selectedDomain:"ai",secondaryDomains:["cyber","law","finance","psychology","english"],knowledgeDomain:"ai",ambiguous:false,routeLocked:true,failClosed:false,needsClarifier:false,answerMode:"grounded",highStakes:true,pairMode:"six_domain_certification",recursiveHandoffProhibited:true,noCrossDomainBleed:true,noUserFacingDiagnostics:true,executionAuthorized:false,hardStopLayer:28,reason:"round4_5_six_domain_lock",fallbackReason:"",candidates:["ai","cyber","law","finance","psychology","english"].map((d,i)=>({domain:d,confidence:Math.max(.78,.91-i*.02),reasons:["round4_5_domain"],knowledgeDomain:d})),updatedAt:Date.now()};
+ return null;
+}
+const ob=typeof api.buildDomainConfidenceProfile==="function"?api.buildDomainConfidenceProfile:null;
+api.buildDomainConfidenceProfile=function(a={}){
+ const base=ob?ob.apply(this,arguments):{};
+ const p=profile(prompt(a));
+ if(!p||dcProtectedProfile(a)||dcProtectedProfile(base)||dcConflictingLock(base,p.primaryDomain))return base;
+ return Object.assign({},base,p,{highStakes:!!base.highStakes||!!p.highStakes,answerMode:base.answerMode==="grounded"?"grounded":p.answerMode});
+};
+const on=typeof api.normalizeDomainConfidenceProfile==="function"?api.normalizeDomainConfidenceProfile:null;
+api.normalizeDomainConfidenceProfile=function(v={},f={}){
+ const base=on?on.apply(this,arguments):v;
+ const p=profile(prompt(f)||prompt(v));
+ if(!p||dcProtectedProfile(v)||dcProtectedProfile(f)||dcProtectedProfile(base)||dcConflictingLock(base,p.primaryDomain))return base;
+ return Object.assign({},base,p,{highStakes:!!base.highStakes||!!p.highStakes,answerMode:base.answerMode==="grounded"?"grounded":p.answerMode});
+};
+api.buildRound43SupportingConfidence=profile;
+api.MARION_ROUND43_SUPPORTING_CONFIDENCE_VERSION=VERSION;
+api.default=api.buildDomainConfidenceProfile;
+api.__round43SupportConfidence=true;
+}());
+/* MARION_ROUND43_SUPPORTING_CONFIDENCE_V1_END */
