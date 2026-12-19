@@ -6,7 +6,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const file = path.join(__dirname, "index.js");
+const file = path.resolve(__dirname, "..", "index.js");
 const src = fs.readFileSync(file, "utf8");
 
 function assert(condition, message) {
