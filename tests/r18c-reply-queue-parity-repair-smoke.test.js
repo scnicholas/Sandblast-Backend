@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("assert");
-const adapter = require("../adapters/guardian.response.adapter.js");
+const adapter = require("../src/adapters/guardian.response.adapter.js");
 
 assert.strictEqual(typeof adapter.marionR18CReplyQueueParityRepairApply, "function", "reply queue parity helper must export");
 
