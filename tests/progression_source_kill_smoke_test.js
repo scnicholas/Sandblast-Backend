@@ -4,8 +4,8 @@
 const fs = require("fs");
 const path = require("path");
 
-const root = __dirname;
-const files = ["index.js", "composeMarionResponse.js", "marionBridge.js"];
+const root = path.resolve(__dirname, "..");
+const files = ["index.js", "Data/marion/runtime/composeMarionResponse.js", "Data/marion/runtime/marionBridge.js"];
 
 const forbiddenPublicEmission = [
   "Progression shaping is active",
