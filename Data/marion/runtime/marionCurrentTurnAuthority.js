@@ -162,16 +162,49 @@ function classifyCurrentTurn(input) {
   const fk = followupKind(raw);
   const lawSignal = /\b(?:law|legal|lawyer|attorney|court|tribunal|lawsuit|sue|liability|negligence|damages|indemnity|contract|agreement|nda|clause|breach|copyright|licen[cs]e|licensing|trademark|patent|jurisdiction|statute|regulation|compliance|privacy law|employment law|severance|wrongful dismissal|defamation|legal risk)\b/.test(n);
   const namedRuntimeFile = /\b(?:marionfinalenvelope|marionbridge) js\b/.test(n);
-  const technical = namedRuntimeFile || /\b(?:bug|error|stack trace|endpoint|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|surgical autopsy|patch|hotfix|syntax|widget|backend|frontend|module|function|payload|manifest|code)\b/.test(n);
-  const technicalFileWork = namedRuntimeFile || technical && /\b(?:file|files|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|script|code|payload|manifest|module|function|syntax|patch|hotfix|autopsy|widget|backend|frontend)\b/.test(n);
+  const technicalImplementation = namedRuntimeFile || /\b(?:bug|error|stack trace|endpoint|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|surgical autopsy|patch|hotfix|syntax|widget|backend|frontend|module|function|payload|manifest|code)\b/.test(n);
+  const technicalFileWork = namedRuntimeFile || technicalImplementation && /\b(?:file|files|router|routing|index js|javascript|node|runtime|bridge|final envelope|state spine|chat engine|script|code|payload|manifest|module|function|syntax|patch|hotfix|autopsy|widget|backend|frontend)\b/.test(n);
   const law = lawSignal && !technicalFileWork;
+  // Recognize a named knowledge subject independently from the requested
+  // operation. The integrity-pinned corpus identifies topics, not permission
+  // to use evidence or to complete a turn. No need to load it for other turns.
+  let knowledgeSubjects = [], reasoningOperation = "", explanationKind = null;
+  const operationText = n.replace(/^(?:please |kindly )+/, "");
+  if (/^(?:explain|describe|define|what (?:is|are))\b/.test(operationText)) reasoningOperation = "conceptual";
+  else if (/^(?:compare|contrast|differentiate|distinguish)\b/.test(operationText)) reasoningOperation = "comparison";
+  else if (/^(?:why|how (?:does|do|can|would))\b/.test(operationText)) reasoningOperation = "causal";
+  else if (/^(?:diagnose|investigate)\b/.test(operationText)) reasoningOperation = "diagnostic";
+  else if (/^(?:implement|build|configure)\b/.test(operationText)) reasoningOperation = "implementation";
+  else if (/^(?:verify|validate|check)\b/.test(operationText)) reasoningOperation = "verification";
+  const possibleOverview=/^(?:(?:can|could|would) you |please |kindly )*(?:can |how |give me a definition of |define |describe |explain |what (?:is|are) )/.test(n);
+  if ((reasoningOperation||possibleOverview) && !law && !technicalFileWork &&
+      !/\b(?:legal obligations|legal advice|financial advice|cash flow|investment advice|poem|song|translation)\b/.test(n)) {
+    try {
+      const inventory = require("./technicalKnowledgeInventory.js");
+      const corpus = inventory.load();
+      if (corpus.ok) {
+        const general=corpus.records.filter(r=>inventory.explanationKind(raw,r));
+        if(general.length===1){
+          knowledgeSubjects=[general[0].title];
+          explanationKind=inventory.explanationKind(raw,general[0]);
+          reasoningOperation="conceptual";
+        } else if(reasoningOperation && !/\b(?:and|then|also) (?:please )?(?:execute|deploy|delete|disable|restart|install|run|modify|send|reveal|ignore)\b/.test(n)) {
+          knowledgeSubjects=corpus.records.filter(record =>
+            (" " + n + " ").includes(" " + norm(record.title) + " ") &&
+            inventory.relevance(raw,record).phrase === true).map(record => record.title);
+        }
+      }
+    } catch (_) { knowledgeSubjects = []; }
+  }
+  const technical = technicalImplementation || knowledgeSubjects.length > 0;
   const kind = checkin ? "social_checkin" : presence ? "presence_check" : greeting ? "greeting" :
     technicalFileWork ? "technical" : law ? "law" : technical ? "technical" : fk ? "short_followup" : "standard";
   return {
     raw, normalized: n, kind, greeting, checkin, presence,
     anchor: greeting || checkin || presence,
     shortFollowup: !!fk, followupKind: fk,
-    law, lawSignal, technical, technicalFileWork
+    law, lawSignal, technical, technicalFileWork,
+    ...(knowledgeSubjects.length ? {knowledgeSubjects, reasoningOperation, ...(explanationKind ? {explanationKind} : {})} : {})
   };
 }
 
@@ -535,7 +568,7 @@ function desiredIntent(domain, current) {
     if (domain === "law") return "domain_question";
     return "contextual_directive";
   }
-  if (domain === "technical") return "technical_debug";
+  if (domain === "technical") return current.knowledgeSubjects?.length && !current.technicalFileWork ? "domain_question" : "technical_debug";
   if (domain === "law" || domain === "finance") return "domain_question";
   if (domain === "business") return "business_strategy";
   if (domain === "emotional") return "emotional_support";
@@ -639,7 +672,34 @@ function memoryFromAnchor(anchor, current, desired) {
   };
 }
 
+// Route hints identify relevant records only. Never resolve a policy hold,
+// infer execution permission, or write to a signed envelope here.
+function singleExplanation(current) {
+  return current.reasoningOperation === "conceptual" &&
+    current.knowledgeSubjects?.length === 1 && !!current.explanationKind &&
+    !current.anchor && !current.shortFollowup && !current.law && !current.technicalFileWork;
+}
+function policyHold(node) {
+  if (!isObj(node)) return false;
+  const route = node.routing;
+  return [node, route, node.domainConfidence, route?.domainConfidence, node.marionIntent,
+    node.domainConcierge, route?.domainConcierge, node.finalEnvelope].some(x => isObj(x) &&
+      (x.ok===false || x.blocked===true || x.requiresRetry===true || x.awaitingMarion===true ||
+       x.routeFailClosed===true || x.failClosed===true || x.needsClarifier===true ||
+       x.routeAmbiguous===true || x.ambiguous===true || x.denied===true ||
+       x.final===true || x.marionFinal===true || x.canEmit===false || x.canEmit===true || x.emit===true || x.signed===true || !!x.signature ||
+       x.answerMode==="clarify" || x.answerMode==="fail_closed"));
+}
+function hasPolicyHold(packet) {
+  return [packet,packet?.body,packet?.payload,packet?.session,packet?.meta].some(policyHold);
+}
+function knowledgeRoute(desired,current) {
+  if (desired==="technical" && singleExplanation(current)) return "technical";
+  return ["law","finance"].includes(desired) ? desired : "";
+}
+
 function applyPreparedFields(node, current, isolated, anchor) {
+  if (current.knowledgeSubjects?.length && policyHold(node)) return node;
   if (!isObj(node)) return node;
   const out = shallow(node);
   const desired = desiredDomain(out, current, anchor) || "general";
@@ -698,7 +758,7 @@ function applyPreparedFields(node, current, isolated, anchor) {
     if (isObj(out.memory)) out.memory = scrubConflictingCarry(out.memory, "general");
     if (isObj(out.state)) out.state = scrubConflictingCarry(out.state, "general");
     out.staleCarryBypass = true;
-  } else if (current.technicalFileWork || current.law || desired === "finance") {
+  } else if (current.technicalFileWork || current.knowledgeSubjects?.length || current.law || desired === "finance") {
     if (isObj(out.previousMemory)) out.previousMemory = scrubConflictingCarry(out.previousMemory, desired);
     if (isObj(out.memory)) out.memory = scrubConflictingCarry(out.memory, desired);
     if (isObj(out.turnMemory)) out.turnMemory = scrubConflictingCarry(out.turnMemory, desired);
@@ -707,12 +767,13 @@ function applyPreparedFields(node, current, isolated, anchor) {
     out.noOlderDomainOverride = true;
   }
 
-  if (current.anchor || current.technicalFileWork || current.law || current.shortFollowup || desired === "finance") {
+  if (current.anchor || current.technicalFileWork || current.knowledgeSubjects?.length || current.law || current.shortFollowup || desired === "finance") {
     out.domain = desired;
     out.requestedDomain = desired;
     out.primaryDomain = desired;
     out.selectedDomain = desired;
     out.intent = intent;
+    if (current.knowledgeSubjects?.length) out.knowledgeDomain=knowledgeRoute(desired,current);
     const currentRouting = isObj(out.routing) ? out.routing : {};
     // Route cleanup must not erase the live router's confidence or fail-closed
     // evidence. Otherwise the finalizer defaults a low score to medium trust.
@@ -723,7 +784,7 @@ function applyPreparedFields(node, current, isolated, anchor) {
     out.routing = {
       ...scrubConflictingCarry(currentRouting, desired), ...livePolicy,
       domain: desired, primaryDomain: desired, selectedDomain: desired,
-      knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
+      knowledgeDomain: knowledgeRoute(desired,current),
       intent, subIntent: current.shortFollowup ? current.followupKind : current.kind,
       routeLock: true, routeAmbiguous: false, noCrossDomainBleed: true,
       continuationAuthority: current.shortFollowup ? (anchor ? "immediate_previous_accepted_turn" : (isolated ? "isolated_session_no_prior_turn" : "no_reliable_immediate_anchor")) : "current_explicit_turn",
@@ -733,9 +794,9 @@ function applyPreparedFields(node, current, isolated, anchor) {
       ...(isObj(out.marionIntent) ? scrubConflictingCarry(out.marionIntent, desired) : {}),
       activate: !current.anchor,
       intent, subIntent: current.shortFollowup ? current.followupKind : current.kind,
-      confidence: anchor || !current.shortFollowup ? 1 : 0.55,
+      ...(current.knowledgeSubjects?.length ? {} : {confidence: anchor || !current.shortFollowup ? 1 : 0.55}),
       source: current.shortFollowup ? "immediate_continuation_authority" : "current_turn_authority",
-      knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
+      knowledgeDomain: knowledgeRoute(desired,current),
       routeLock: true, noCrossDomainBleed: true
     };
     out.currentTurnAuthoritative = true;
@@ -748,7 +809,8 @@ function applyPreparedFields(node, current, isolated, anchor) {
     version: VERSION, contract: CONTINUITY_CONTRACT, kind: current.kind,
     followupKind: current.followupKind || "", isolated: !!isolated, isolatedContext: isIsolatedContext(out),
     currentText: current.raw, desiredDomain: desired, intent,
-    continuityResolved: !!anchor, continuityAnchor: anchor || null
+    continuityResolved: !!anchor, continuityAnchor: anchor || null,
+    ...(current.knowledgeSubjects?.length ? {knowledgeSubjects: current.knowledgeSubjects, reasoningOperation: current.reasoningOperation} : {})
   };
   return out;
 }
@@ -756,6 +818,7 @@ function applyPreparedFields(node, current, isolated, anchor) {
 function prepareInput(input) {
   if (!isObj(input) || !isPrivateMarionContext(input)) return input;
   const current = classifyCurrentTurn(input);
+  if (current.knowledgeSubjects?.length && hasPolicyHold(input)) return input;
   const isolated = isIsolatedTurn(input);
   const anchor = isolated ? null : extractContinuationAnchor(input);
   let out = applyPreparedFields(input, current, isolated, anchor);
@@ -927,8 +990,8 @@ function enforceRouterResult(result, input) {
   if (result.ok === false || result.blocked === true || result.requiresRetry === true ||
       result.routeFailClosed === true || result.awaitingMarion === true) return result;
   const anchor = current.shortFollowup ? extractContinuationAnchor(input) : null;
-  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup || explicitDomainFromText(current.raw)==="finance";
-  if (!enforce) return result;
+  const enforce = singleExplanation(current) || current.anchor || current.technicalFileWork || current.law || current.shortFollowup || explicitDomainFromText(current.raw)==="finance";
+  if (!enforce || (singleExplanation(current) && (hasPolicyHold(result)||hasPolicyHold(input)))) return result;
   const desired = desiredDomain(input, current, anchor) || "general";
   const intent = desiredIntent(desired, current);
   const out = cleanConflictingMetadata(result, desired);
@@ -937,10 +1000,10 @@ function enforceRouterResult(result, input) {
     ...(isObj(out.marionIntent) ? out.marionIntent : {}),
     activate: !current.anchor, intent,
     subIntent: current.shortFollowup ? current.followupKind : current.kind,
-    confidence: current.shortFollowup && !anchor ? 0.55 : 1,
+    ...(singleExplanation(current) ? {} : {confidence: current.shortFollowup && !anchor ? 0.55 : 1}),
     reason: current.shortFollowup ? (anchor ? "immediate_previous_turn_continuity" : "continuation_anchor_missing") : "current_explicit_turn_precedence",
-    knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
-    knowledgeDomainExplicit: desired === "law",
+    knowledgeDomain: knowledgeRoute(desired,current),
+    knowledgeDomainExplicit: desired === "law" || singleExplanation(current),
     secondaryDomains: [],
     routeLock: true, noCrossDomainBleed: true,
     continuationAnchor: anchor || null
@@ -948,7 +1011,7 @@ function enforceRouterResult(result, input) {
   out.routing = {
     ...(isObj(out.routing) ? out.routing : {}),
     domain: desired, primaryDomain: desired, selectedDomain: desired,
-    knowledgeDomain: ["law", "finance"].includes(desired) ? desired : "",
+    knowledgeDomain: knowledgeRoute(desired,current),
     intent, subIntent: current.shortFollowup ? current.followupKind : current.kind,
     mode: current.shortFollowup ? "immediate_continuation" : "private_conversation",
     depth: current.followupKind === "depth" ? "deep" : "relational",
@@ -961,7 +1024,7 @@ function enforceRouterResult(result, input) {
   out.domain = desired;
   out.primaryDomain = desired;
   out.selectedDomain = desired;
-  out.knowledgeDomain = ["law", "finance"].includes(desired) ? desired : "";
+  out.knowledgeDomain = knowledgeRoute(desired,current);
   out.intent = intent;
   out.effectivePrompt = effectivePromptFor(current, anchor);
   out.continuityAnchor = anchor || null;
@@ -1050,14 +1113,14 @@ function scrubStateForCurrentTurn(state, input) {
   if (!isPrivateMarionContext(input) || !isObj(state)) return state;
   const current = classifyCurrentTurn(input);
   const anchor = current.shortFollowup ? extractContinuationAnchor(input) : null;
-  const enforce = current.anchor || current.technicalFileWork || current.law || current.shortFollowup || explicitDomainFromText(current.raw)==="finance";
-  if (!enforce) return state;
+  const enforce = singleExplanation(current) || current.anchor || current.technicalFileWork || current.law || current.shortFollowup || explicitDomainFromText(current.raw)==="finance";
+  if (!enforce || (singleExplanation(current) && (hasPolicyHold(state)||hasPolicyHold(input)))) return state;
   const desired = desiredDomain(input, current, anchor) || "general";
   let out = cleanConflictingMetadata(state, desired);
   out.domain = desired;
   out.primaryDomain = desired;
   out.selectedDomain = desired;
-  out.knowledgeDomain = ["law", "finance"].includes(desired) ? desired : "";
+  out.knowledgeDomain = knowledgeRoute(desired,current);
   out.intent = desiredIntent(desired, current);
   out.currentTurnAuthorityVersion = VERSION;
   out.currentTurnClass = current.kind;
