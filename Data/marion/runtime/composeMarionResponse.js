@@ -256,9 +256,16 @@ function marionSafePrimitiveText(value, fallback = "") {
   if (type === "number" || type === "boolean" || type === "bigint") {
     try { return String(value); } catch (_) { return fallback; }
   }
-  if (value instanceof Error) {
-    try { return value.message || value.name || fallback; } catch (_) { return fallback; }
-  }
+  // Error metadata is not guaranteed to be a string. Keep the text helper
+  // total even when an Error has a non-string message or a throwing getter.
+  try {
+    if (value instanceof Error) {
+      const message = value.message;
+      if (typeof message === "string" && message) return message;
+      const name = value.name;
+      return typeof name === "string" && name ? name : fallback;
+    }
+  } catch (_) { return fallback; }
   try {
     const converted = String(value);
     return typeof converted === "string" ? converted : fallback;
